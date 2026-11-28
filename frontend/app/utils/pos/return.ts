@@ -2,6 +2,7 @@ import type { AppRecord } from '~/config/admin-seed'
 import type { SaleDetail } from '~/repositories/contracts/entities'
 import { roundQty } from '~/utils/stock/numbers'
 import {
+  nextLineKey,
   productImageUrl,
   productUomOptions,
   roundMoney,
@@ -23,6 +24,7 @@ export function saleEditCartLines(
     // Manual SERVICE line: no product, keep the description editable.
     if (item.productId == null) {
       return {
+        key: nextLineKey(),
         productId: `service-${item.id}`,
         name: item.name,
         imageUrl: null,
@@ -53,6 +55,7 @@ export function saleEditCartLines(
       ? String(item.name).slice(productName.length).trim()
       : ''
     return {
+      key: nextLineKey(),
       productId: item.productId,
       name: productName || String(item.name || ''),
       imageUrl: product ? productImageUrl(product) : null,
@@ -94,6 +97,7 @@ export function saleReturnCartLines(
     // Manual SERVICE line: no product, description carried in `name`.
     if (item.productId == null) {
       lines.push({
+        key: nextLineKey(),
         productId: `service-${item.id}`,
         name: item.name,
         imageUrl: null,
@@ -107,6 +111,7 @@ export function saleReturnCartLines(
     }
     const product = productById.get(item.productId) || null
     lines.push({
+      key: nextLineKey(),
       productId: item.productId,
       name: item.name,
       imageUrl: product ? productImageUrl(product) : null,

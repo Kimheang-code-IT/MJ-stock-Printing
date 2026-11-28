@@ -14,8 +14,7 @@ import {
   createServiceLine,
   lineAreaM2,
   lineBaseQuantity,
-  lineMaxPieces,
-  lineMaxQuantity,
+  nextLineKey,
   productImageUrl,
   productUomOptions,
   roundMoney,
@@ -347,23 +346,16 @@ const dateLabel = computed(() => {
 
 const cashierName = computed(() => String(auth.user?.name || auth.user?.email || 'Cashier'))
 
-/** Add a product to the cart (or bump its quantity), priced from the master
- *  record's current sale price. */
+/** Add a product to the cart as its OWN line (a second click of the same
+ *  product adds ANOTHER line, so each line can carry its own qty and
+ *  TEMPORARY invoice extra text), priced from the master record's current
+ *  sale price. */
 function addProduct(row: Record<string, unknown>) {
   if (returnMode.value) return
   const id = String(row.id)
   const stock = Number(row.quantity || 0)
   if (stock <= 0) {
     toast.add({ title: t('app.pos.outOfStock'), color: 'warning' })
-    return
-  }
-  const existing = cart.value.find(line => line.productId === id)
-  if (existing) {
-    if (existing.quantity >= lineMaxQuantity(existing)) {
-      toast.add({ title: t('app.pos.stockLimit'), color: 'warning' })
-      return
-    }
-    existing.quantity += 1
     return
   }
   // Product UOM setup decides the default sale UOM (base when none is default).
@@ -373,6 +365,7 @@ function addProduct(row: Record<string, unknown>) {
   const usdPrice = selected ? selected.salePrice : Number(row.salePrice || 0)
   const price = saleCurrency.value === 'KHR' ? usdPrice * saleRate.value : usdPrice
   cart.value.push({
+    key: nextLineKey(),
     productId: id,
     name: String(row.name || ''),
     imageUrl: productImageUrl(row),
@@ -396,8 +389,8 @@ function addServiceLine() {
 }
 
 /** Service line description (stored in the cart line's name). */
-function updateServiceDescription(productId: string, value: string) {
-  const line = cart.value.find(item => item.productId === productId)
+function updateServiceDescription(lineKey: string, value: string) {
+  const line = cart.value.find(item => item.key === lineKey)
   if (!line || !line.isService) return
   line.name = value
 }
@@ -420,8 +413,8 @@ function serviceLinesValid(): boolean {
 }
 
 /** Switch one cart line to another sale UOM of the same product. */
-function updateLineUom(productId: string, uomId: string) {
-  const line = cart.value.find(item => item.productId === productId)
+function updateLineUom(lineKey: string, uomId: string) {
+  const line = cart.value.find(item => item.key === lineKey)
   if (!line || line.isService) return
   const options = line.availableUoms || []
   const next = options.find(uom => uom.uomId === uomId)
@@ -432,8 +425,9 @@ function updateLineUom(productId: string, uomId: string) {
   line.uomSymbol = next.symbol
   line.uomFactor = next.factorToBase
   line.unitPrice = roundMoney(saleCurrency.value === 'KHR' ? usdPrice * saleRate.value : usdPrice)
-  // Keep the entered quantity inside the remaining base stock.
-  const max = lineMaxQuantity(line)
+  // Keep the entered quantity inside the remaining base stock (counting the
+  // sibling lines of the same product).
+  const max = lineMaxWithSiblings(line)
   if (max <= 0) line.quantity = 1
   else line.quantity = Math.min(line.quantity, max)
 }
@@ -485,42 +479,57 @@ function saleItemPayload(line: PosCartLine) {
   }
 }
 
-/** Typed quantity input from the cart field — clamped to [1, stock max]. */
-function setQty(productId: string, value: number) {
-  const line = cart.value.find(item => item.productId === productId)
+/** Typed quantity input from the cart field — clamped to [1, stock left],
+ *  counting the other lines of the SAME product (duplicate product lines). */
+function setQty(lineKey: string, value: number) {
+  const line = cart.value.find(item => item.key === lineKey)
   if (!line) return
-  const max = lineAreaM2(line) != null && line.pieces != null
-    ? lineMaxPieces(line)
-    : lineMaxQuantity(line)
+  const max = lineMaxWithSiblings(line)
   const next = Math.max(1, Math.min(max, Math.round(Number(value) || 1)))
   line.quantity = next
   if (line.pieces != null) line.pieces = next
 }
 
+/** Stock ceiling for one line minus what sibling lines of the same product
+ *  already hold (base units). */
+function lineMaxWithSiblings(line: PosCartLine): number {
+  const used = cart.value
+    .filter(item => item !== line && item.productId === line.productId)
+    .reduce((sum, item) => sum + lineBaseQuantity(item), 0)
+  const stockLeft = Math.max(0, Number(line.availableStock || 0) - used)
+  const area = lineAreaM2(line)
+  if (area != null && area > 0 && line.pieces != null) {
+    return Math.max(0, Math.floor((stockLeft + 1e-9) / area))
+  }
+  const factor = Number(line.uomFactor || 1)
+  if (!(factor > 0)) return stockLeft
+  return Math.max(0, Math.floor((stockLeft + 1e-9) / factor))
+}
+
 /** TEMPORARY invoice-only extra text for a product line: stored on the cart
  *  line; the backend appends it to the sale item's product-name snapshot. */
-function updateNote(productId: string, value: string) {
-  const line = cart.value.find(item => item.productId === productId)
+function updateNote(lineKey: string, value: string) {
+  const line = cart.value.find(item => item.key === lineKey)
   if (!line || line.isService) return
   line.note = value
 }
 
 /** Sold-by-area line: when both H and W (metres) are set, the billed m² is
  *  area × pieces; QTY stays the manually editable piece count. */
-function updateDimensions(productId: string, height?: number, width?: number) {
-  const line = cart.value.find(item => item.productId === productId)
+function updateDimensions(lineKey: string, height?: number, width?: number) {
+  const line = cart.value.find(item => item.key === lineKey)
   if (!line || line.isService) return
   setLineDimensions(line, height, width)
 }
 
-function updatePrice(productId: string, unitPrice: number) {
-  const line = cart.value.find(item => item.productId === productId)
+function updatePrice(lineKey: string, unitPrice: number) {
+  const line = cart.value.find(item => item.key === lineKey)
   if (!line) return
   line.unitPrice = Math.max(0, roundMoney(unitPrice))
 }
 
-function removeLine(productId: string) {
-  cart.value = cart.value.filter(line => line.productId !== productId)
+function removeLine(lineKey: string) {
+  cart.value = cart.value.filter(line => line.key !== lineKey)
 }
 
 function clearCart() {

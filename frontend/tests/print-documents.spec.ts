@@ -203,8 +203,9 @@ describe('print documents', () => {
     expect(normalize(html)).toContain('25,830៛')
     // Outstanding: $6.30 → ៛25,830
     expect(normalize(html)).toContain('25,830៛')
-    // Rate stated in the info block
-    expect(html).toContain('អត្រាប្តូរប្រាក់:<small>Exchange rate:</small>')
+    // Rate stated at the bottom of the totals summary (small informational row)
+    expect(html).toContain('អត្រាប្តូរប្រាក់<small>Exchange rate</small>')
+    expect(html).toContain('tr class="rate"')
     expect(normalize(html)).toContain('1 USD = 4,100 KHR')
   })
 

@@ -184,14 +184,15 @@ class POSService:
         for item in payload.items:
             if item.product_id is None:
                 continue
-            if item.product_id in products:
-                raise ValidationError("Duplicate product in cart", field_errors={"items": "Duplicate product"})
-            product = await self.products.get(item.product_id)
-            if product is None:
-                raise NotFoundError("Product not found")
-            if product.status != "ACTIVE":
-                raise ValidationError("Inactive products cannot be sold", field_errors={"items": "Product inactive"})
-            products[item.product_id] = product
+            # The SAME product may appear on several lines (separate qty /
+            # invoice extra text) — only fetch and validate it once.
+            if item.product_id not in products:
+                product = await self.products.get(item.product_id)
+                if product is None:
+                    raise NotFoundError("Product not found")
+                if product.status != "ACTIVE":
+                    raise ValidationError("Inactive products cannot be sold", field_errors={"items": "Product inactive"})
+                products[item.product_id] = product
 
         negative_ok = await allow_negative_stock(self.session)
         invoice_no = await allocate_document_number(self.session, "INVOICE")
@@ -514,14 +515,15 @@ class POSService:
         for item in payload.items:
             if item.product_id is None:
                 continue
-            if item.product_id in products:
-                raise ValidationError("Duplicate product in cart", field_errors={"items": "Duplicate product"})
-            product = await self.products.get(item.product_id)
-            if product is None:
-                raise NotFoundError("Product not found")
-            if product.status != "ACTIVE":
-                raise ValidationError("Inactive products cannot be sold", field_errors={"items": "Product inactive"})
-            products[item.product_id] = product
+            # The SAME product may appear on several lines (separate qty /
+            # invoice extra text) — only fetch and validate it once.
+            if item.product_id not in products:
+                product = await self.products.get(item.product_id)
+                if product is None:
+                    raise NotFoundError("Product not found")
+                if product.status != "ACTIVE":
+                    raise ValidationError("Inactive products cannot be sold", field_errors={"items": "Product inactive"})
+                products[item.product_id] = product
 
         negative_ok = await allow_negative_stock(self.session)
 

@@ -155,7 +155,10 @@ async def test_sale_rejects_oversell(client):
 
 
 @pytest.mark.asyncio
-async def test_sale_rejects_duplicate_product_line(client):
+async def test_sale_accepts_duplicate_product_lines(client):
+    """2026-11-28: the SAME product may sit on several cart lines (each line
+    keeps its own quantity / invoice extra text); stock decrements once per
+    line quantity."""
     headers = await admin_headers(client)
     product = await make_stocked_product(client, headers, sku="POS-4", name="Dup Widget")
     response = await client.post(
@@ -170,7 +173,12 @@ async def test_sale_rejects_duplicate_product_line(client):
         },
         headers=headers,
     )
-    assert response.status_code == 422
+    assert response.status_code == 201, response.text
+    sale = response.json()["data"]
+    assert len(sale["items"]) == 2
+    # Stock taken exactly twice (1 + 1), never double for the same line.
+    fetched = (await client.get(f"/api/v1/products/{product['id']}", headers=headers)).json()["data"]
+    assert Decimal(fetched["quantity"]) == Decimal("8.0000")
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatMoney } from '~/composables/module/useModule'
 import type { PosCartLine } from '~/utils/pos/cart'
-import { cartSubtotal, lineAreaM2, lineBilledQuantity, lineMaxPieces, lineMaxQuantity, lineNet } from '~/utils/pos/cart'
+import { cartSubtotal, lineAreaM2, lineBaseQuantity, lineBilledQuantity, lineNet } from '~/utils/pos/cart'
 
 const props = withDefaults(defineProps<{
   cart: PosCartLine[]
@@ -18,15 +18,15 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  setQty: [productId: string, value: number]
+  setQty: [lineKey: string, value: number]
   addService: []
-  updateDescription: [productId: string, value: string]
-  updateNote: [productId: string, value: string]
-  updateDimensions: [productId: string, height: number | undefined, width: number | undefined]
-  updatePrice: [productId: string, unitPrice: number]
+  updateDescription: [lineKey: string, value: string]
+  updateNote: [lineKey: string, value: string]
+  updateDimensions: [lineKey: string, height: number | undefined, width: number | undefined]
+  updatePrice: [lineKey: string, unitPrice: number]
   updateSaleCurrency: [value: 'USD' | 'KHR']
-  selectUom: [productId: string, uomId: string]
-  remove: [productId: string]
+  selectUom: [lineKey: string, uomId: string]
+  remove: [lineKey: string]
   clear: []
   back: []
   next: []
@@ -48,9 +48,20 @@ function lineArea(line: PosCartLine): number | null {
   return line.areaM2 ?? lineAreaM2(line)
 }
 
-/** Stepper ceiling: piece count for area lines, base-quantity cap otherwise. */
+/** Stock ceiling for the line's qty input, minus what the sibling lines of
+ *  the SAME product already hold (the same product can sit on several lines). */
 function lineMax(line: PosCartLine): number {
-  return line.areaM2 != null && line.pieces != null ? lineMaxPieces(line) : lineMaxQuantity(line)
+  const used = props.cart
+    .filter(item => item !== line && item.productId === line.productId)
+    .reduce((sum, item) => sum + lineBaseQuantity(item), 0)
+  const stockLeft = Math.max(0, Number(line.availableStock || 0) - used)
+  const area = lineArea(line)
+  if (area != null && area > 0 && line.pieces != null) {
+    return Math.max(0, Math.floor((stockLeft + 1e-9) / area))
+  }
+  const factor = Number(line.uomFactor || 1)
+  if (!(factor > 0)) return stockLeft
+  return Math.max(0, Math.floor((stockLeft + 1e-9) / factor))
 }
 
 function onDimensionInput(line: PosCartLine, field: 'height' | 'width', value: unknown) {
@@ -58,12 +69,12 @@ function onDimensionInput(line: PosCartLine, field: 'height' | 'width', value: u
   const amount = parsed != null && Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
   const height = field === 'height' ? amount : line.height
   const width = field === 'width' ? amount : line.width
-  emit('updateDimensions', line.productId, height, width)
+  emit('updateDimensions', line.key, height, width)
 }
 
 function onPriceInput(line: PosCartLine, value: unknown) {
   const amount = Number(value ?? 0)
-  emit('updatePrice', line.productId, Number.isFinite(amount) ? Math.max(0, amount) : 0)
+  emit('updatePrice', line.key, Number.isFinite(amount) ? Math.max(0, amount) : 0)
 }
 
 /** Typed quantity input: clamped to [1, lineMax] so typing can never exceed
@@ -71,14 +82,14 @@ function onPriceInput(line: PosCartLine, value: unknown) {
 function onQtyInput(line: PosCartLine, value: unknown) {
   const parsed = Number(value)
   const max = lineMax(line)
-  if (Number.isFinite(parsed)) emit('setQty', line.productId, Math.max(1, Math.min(max, Math.round(parsed))))
-  else emit('setQty', line.productId, line.quantity)
+  if (Number.isFinite(parsed)) emit('setQty', line.key, Math.max(1, Math.min(max, Math.round(parsed))))
+  else emit('setQty', line.key, line.quantity)
 }
 
 /** TEMPORARY per-invoice extra text: stored on the cart line only; the
  *  backend appends it to the sale item's product-name snapshot. */
 function onNoteInput(line: PosCartLine, value: unknown) {
-  emit('updateNote', line.productId, String(value ?? ''))
+  emit('updateNote', line.key, String(value ?? ''))
 }
 </script>
 
@@ -148,7 +159,7 @@ function onNoteInput(line: PosCartLine, value: unknown) {
       <!-- One row per line: image · name · unit price · qty · total · remove. -->
       <div
         v-for="line in cart"
-        :key="line.productId"
+        :key="line.key"
         class="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-default px-2 py-2"
       >
         <div class="relative size-9 shrink-0 overflow-visible">
@@ -180,7 +191,7 @@ function onNoteInput(line: PosCartLine, value: unknown) {
           :placeholder="t('app.pos.serviceDescription')"
           :aria-label="t('app.pos.serviceDescription')"
           :disabled="disabled || returnMode"
-          @update:model-value="value => emit('updateDescription', line.productId, String(value))"
+          @update:model-value="value => emit('updateDescription', line.key, String(value))"
         />
         <div v-else class="min-w-0 flex-1">
           <p class="flex min-w-0 items-center text-sm font-medium">
@@ -197,7 +208,7 @@ function onNoteInput(line: PosCartLine, value: unknown) {
               size="xs"
               class="ms-1 w-32 shrink-0"
               :aria-label="t('app.pos.changeUom')"
-              @update:model-value="value => emit('selectUom', line.productId, String(value))"
+              @update:model-value="value => emit('selectUom', line.key, String(value))"
             />
             <span
               v-else-if="line.uomCode"
@@ -308,7 +319,7 @@ function onNoteInput(line: PosCartLine, value: unknown) {
           class="w-7 shrink-0"
           :disabled="disabled"
           :aria-label="t('app.pos.removeItem')"
-          @click="emit('remove', line.productId)"
+          @click="emit('remove', line.key)"
         />
       </div>
 

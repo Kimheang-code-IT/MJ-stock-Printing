@@ -101,6 +101,7 @@ function formatPrintMoney(
 
 function asCartLine(line: SaleInvoicePrintLine): PosCartLine {
   return {
+    key: `print-${line.name}`,
     productId: '',
     imageUrl: null,
     availableStock: 0,
@@ -330,7 +331,6 @@ export function buildSaleInvoiceHtml(
       ${field('កាលបរិច្ឆេទ:', 'Date:', input.dateLabel)}
       ${field('អ្នកលក់:', 'Seller:', input.cashier || '—')}
       ${input.amountInWords ? field('លុយជាអក្សរ:', 'Amount in words:', input.amountInWords) : ''}
-      ${converting || showKhr ? field('អត្រាប្តូរប្រាក់:', 'Exchange rate:', `1 USD = ${formatNumber(exchangeRate, { maximumFractionDigits: 6 })} KHR`) : ''}
       </div>
     </div>
   </div>`
@@ -382,6 +382,7 @@ export function buildSaleInvoiceHtml(
         ${previousDebtAmount > 0 ? `<tr><td class="label">ខ្វះមុន / Previous debt</td><td class="num">${money(previousDebtAmount)}</td></tr>` : ''}
         <tr><td class="label">ប្រាក់កក់<small>Deposit</small></td><td class="num">${money(depositAmount)}</td></tr>
         <tr><td class="label">នៅខ្វះ<small>Balance</small></td><td class="num">${money(balance)}</td></tr>
+        ${converting || showKhr ? `<tr class="rate"><td class="label">អត្រាប្តូរប្រាក់<small>Exchange rate</small></td><td class="num">1 USD = ${escapeHtml(formatNumber(exchangeRate, { maximumFractionDigits: 6 }))} KHR</td></tr>` : ''}
         ${showKhr ? `<tr class="grand"><td class="label">សរុបជារៀល<small>Total in KHR</small></td><td class="num">${khrMoney(totalInKhr)}</td></tr>` : ''}
       </table>
     </div>

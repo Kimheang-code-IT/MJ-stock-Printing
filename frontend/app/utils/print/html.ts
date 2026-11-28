@@ -77,7 +77,7 @@ export const PAPER_STYLES: Record<PrintPaperSize, {
     scalePx: 1,
     printableMm: 287,
     rowMm: 6.5,
-    tableHeadMm: 14,
+    tableHeadMm: 16,
     headerMm: 85,
     footerMm: 105,
     safetyMm: 5,
@@ -328,6 +328,14 @@ table.lines thead .head-en th {
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 400;
 }
+/* Invoice header cells get extra height so wrapped Khmer/English captions
+   always fit (purchase documents keep their own compact header). Two header
+   rows × 8mm ≈ 16mm = A4 tableHeadMm budget. */
+.invoice-page:not(.purchase-document) table.lines thead th {
+  height: 8mm;
+  padding: ${px(4)} ${px(BASE_PX.padX)};
+  vertical-align: middle;
+}
 table.lines tbody td {
   border-top: 0;
   border-bottom: 0;
@@ -392,6 +400,13 @@ table.inv-summary tr.grand td.label {
   font-weight: 700;
 }
 table.inv-summary tr.grand td.num { font-weight: 700; }
+/* Exchange-rate row: a small informational line at the bottom of the totals. */
+table.inv-summary tr.rate td {
+  font-size: 10px;
+  line-height: 1.35;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
 .signs {
   display: grid;
   grid-template-columns: 1fr 1fr;

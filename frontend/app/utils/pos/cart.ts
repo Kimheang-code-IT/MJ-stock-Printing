@@ -13,7 +13,17 @@ export type PosLineUom = {
   isDefault?: boolean
 }
 
+/** Monotonic unique key for one cart line — the SAME product may sit on
+ *  several lines (each with its own qty and invoice extra text). */
+let lineSequence = 0
+export function nextLineKey(): string {
+  lineSequence += 1
+  return `L${Date.now().toString(36)}-${lineSequence}`
+}
+
 export type PosCartLine = {
+  /** Unique cart-line key (v-for and line handlers); NOT a product id. */
+  key: string
   productId: string
   name: string
   imageUrl: string | null
@@ -55,6 +65,7 @@ export type PosCartLine = {
  */
 export function createServiceLine(id: string): PosCartLine {
   return {
+    key: nextLineKey(),
     productId: id,
     name: '',
     imageUrl: null,
