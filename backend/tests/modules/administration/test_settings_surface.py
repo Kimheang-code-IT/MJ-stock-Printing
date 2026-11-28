@@ -80,13 +80,6 @@ async def test_email_and_telegram_connection_tests_report_status(client):
     assert telegram.json()["data"]["status"] == "disabled"
 
 
-async def test_reset_data_is_refused(client):
-    headers = await admin_headers(client)
-    response = await client.post("/api/v1/settings/reset-data", headers=headers)
-    assert response.status_code == 501
-    assert response.json()["detail"]["code"] == "FEATURE_DISABLED"
-
-
 async def test_reference_options_endpoints(client):
     headers = await admin_headers(client)
     for path in ("/api/v1/admin/roles/options", "/api/v1/suppliers/options", "/api/v1/customers/options"):

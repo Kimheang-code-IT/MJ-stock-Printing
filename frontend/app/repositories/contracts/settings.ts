@@ -39,7 +39,7 @@ export interface AppConfigRepository {
   get: () => Promise<AppConfig>
   update: (input: Partial<AppConfig>) => Promise<AppConfig>
   resetAllData: () => Promise<ResetAllDataResult>
-  /** Delete all sales + purchases and zero stock (master data kept). */
+  /** Delete sales, purchases and finance records (inventory + master data kept). */
   clearTransactions: () => Promise<ClearTransactionsResult>
   /** Trigger an immediate Google Sheets backup (administrator action). */
   runBackupNow: () => Promise<BackupRunResult>

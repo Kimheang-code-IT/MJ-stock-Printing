@@ -179,7 +179,7 @@ async function resetAllData() {
   }
 }
 
-/** Delete every sales + purchase transaction and zero stock (master data kept). */
+/** Delete sales, purchases and finance records (inventory + master data kept). */
 async function clearTransactions() {
   const ok = await confirm({
     kind: 'generic',

@@ -67,8 +67,8 @@ async def test_period_export_is_complete_scoped_and_read_only(client, db_session
         assert name_cells and all(cell.data_type == "s" for cell in name_cells)
         assert workbook["Sales"].freeze_panes and workbook["Sales"].auto_filter.ref
         assert workbook["Sales"].print_title_rows.startswith("$1:")
-        assert isinstance(workbook["Sales"].cell(1, 1).value, str)
-        assert workbook["Sales"].cell(1, 1).alignment.horizontal == "center"
+        identity_cells = [cell for cell in workbook["Sales"][1] if isinstance(cell.value, str)]
+        assert identity_cells and all(cell.alignment.horizontal == "center" for cell in identity_cells)
         assert workbook["Sales"]._images
         assert any(isinstance(value, (float, int)) and value == 12.34 for value in values)
     count_after = (await db_session.execute(count_statement)).scalar_one()

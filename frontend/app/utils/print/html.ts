@@ -152,16 +152,16 @@ html, body {
 .inv-letterhead {
   display: grid;
   grid-template-columns: 20% 60% 20%;
-  grid-template-rows: 76px auto;
-  row-gap: ${px(4)};
+  grid-template-rows: auto auto;
+  row-gap: ${px(2)};
   align-items: center;
-  min-height: ${px(132)};
-  margin: ${px(8)} 0 ${px(12)};
-  padding-bottom: ${px(8)};
+  min-height: ${px(96)};
+  margin: ${px(4)} 0 ${px(6)};
+  padding-bottom: ${px(4)};
 }
 .inv-logo {
   grid-column: 1;
-  grid-row: 1;
+  grid-row: 1 / span 2;
   width: 100%;
   box-sizing: border-box;
   padding: 0 ${px(8)};

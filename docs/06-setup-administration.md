@@ -36,6 +36,9 @@ Users, Roles & Permissions, Audit Logs, Document Sequences, Archive, Settings. C
 - **Document Sequences:** per-document unique prefixes, serial length, optional yearly reset; allocate under database lock during posting; no duplicates under concurrency. No casual reset of active sequences.
 - **Settings:** company Khmer/English name/address/logo/phones, default USD/KHR conversion rate (KHR per 1 USD), invoice template/notes, print preferences, backup schedule/retention/local backup status, relevant finance defaults. Secrets shown masked and persisted securely; no hardcoded app config.
 - **Letterhead details (implemented 2026-11-28):** App Info → Description is saved as `shop.description` in existing system settings. Description and Address support multiline Khmer/English text and flow into the centered invoice/purchase/report letterhead. This is a settings addition, with existing `settings.update` authorization and audit; no table migration.
+- **Maintenance actions (implemented 2026-11-28):** Settings → ⋯ exposes two destructive, `settings.update`-only, audited actions.
+  - **Remove all transactions** (`POST /api/v1/settings/clear-transactions`) deletes sales, sale returns, purchase (Stock In) documents, purchase returns, payments, customer/supplier debts and operating expenses. Master data, users, roles, settings, audit logs, document sequences, stock movements and stock balances are kept, so Inventory still shows Stock In / Stock Out / Damage / Opening Stock totals.
+  - **Reset all data** (`POST /api/v1/settings/reset-data`) performs a factory reset: products, master data, all transactions, stock movements/balances, accounting periods and audit history are deleted; document sequence counters restart at 1; the Walk-in Customer and default UOM catalog are re-created. Users, roles, permissions, settings and local backup files are kept. The operator is signed out and signs in with the same account.
 
 ## Shared UX rules
 

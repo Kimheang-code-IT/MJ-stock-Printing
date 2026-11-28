@@ -83,7 +83,7 @@ AP = unpaid/partially paid purchases. View by supplier, purchase doc, due date, 
 
 ### Report & Export Center (implemented 2026-11-27)
 
-- **PDF paper standard (2026-11-28):** all single-table and bundled reports are A4 portrait, with the invoice-style Settings letterhead and multiline description repeated on each page. Wide datasets use numbered column groups, repeating the first field and stable row references so all columns/rows/totals remain available without switching to landscape. Excel data/formulas and export authorization/filter contracts are unchanged.
+- **PDF paper standard (2026-11-28, follow-up):** all single-table and bundled reports are A4 portrait, with the compact invoice-style Settings letterhead and multiline description repeated on each page. All columns stay in one full-width table; measured column widths and per-cell font fitting keep headings, values and totals on one line without cutting off text. Many columns or long values use smaller type. Excel has compact header rows, skips empty identity fields and shrinks table text to its cell without wrapping. Excel types/formulas and export authorization/filter contracts are unchanged.
 
 - Entry: **Expenses & Reports → Report & Export Center**, also available in customer/supplier history when the required report permissions are granted. Existing navigation and expense workflows remain.
 - Select a saved **OPEN or CLOSED accounting period**, or a custom inclusive date range. Customer/supplier history requires a selected party. The server resolves period dates; transaction timestamps use Cambodia (`Asia/Phnom_Penh`) midnight boundaries. Exporting never closes, reopens or posts into a period.

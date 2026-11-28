@@ -15,6 +15,7 @@ import re
 import zipfile
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -178,38 +179,38 @@ def render_xlsx(
         from openpyxl.drawing.xdr import XDRPositiveSize2D
         from openpyxl.utils.units import pixels_to_EMU
         logo = Image(identity.logo)
-        ratio = min(110 / logo.width, 85 / logo.height)
+        ratio = min(95 / logo.width, 64 / logo.height)
         logo.width, logo.height = logo.width * ratio, logo.height * ratio
         logo.anchor = OneCellAnchor(
-            _from=AnchorMarker(col=0, row=0, rowOff=pixels_to_EMU(max(0, (64 * 96 / 72 - logo.height) / 2))),
+            _from=AnchorMarker(col=0, row=0),
             ext=XDRPositiveSize2D(pixels_to_EMU(logo.width), pixels_to_EMU(logo.height)),
         )
         sheet.add_image(logo)
     header_lines = [identity.name]
     if identity.description:
         header_lines.append(identity.description)
-    header_lines.extend((identity.address, identity.phone, identity.email))
+    header_lines.extend(line for line in (identity.address, identity.phone, identity.email) if line)
+    header_start = 2 if identity.logo else 1
     for index, line in enumerate(header_lines, start=1):
-        sheet.merge_cells(f"A{index}:{last_column}{index}")
-        cell = sheet.cell(index, 1, line)
+        sheet.merge_cells(start_row=index, start_column=header_start, end_row=index, end_column=max(len(columns), 4))
+        cell = sheet.cell(index, header_start, line)
         cell.data_type = "s"
         cell.font = Font(name="Hanuman", bold=index == 1, size=18 if index == 1 else 10)
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        sheet.row_dimensions[index].height = max(64 if index == 1 else 24, len(line.splitlines()) * 18)
+        sheet.row_dimensions[index].height = max(28 if index == 1 else 15, len(line.splitlines()) * 14)
 
     summary = _summary_lines(
         company=identity.name, title=title, subtitle=subtitle, generated_at=generated_at, row_count=len(rows)
     )
-    row = len(header_lines) + 2
+    row = len(header_lines) + 1
     for index, line in enumerate(summary[1:]):
         sheet.merge_cells(f"A{row}:{last_column}{row}")
         cell = sheet.cell(row=row, column=1, value=line)
         cell.data_type = "s"
         cell.alignment = Alignment(horizontal="center", wrap_text=True)
-        sheet.row_dimensions[row].height = 28
+        sheet.row_dimensions[row].height = max(18, len(line.splitlines()) * 14)
         cell.font = Font(name="Hanuman", bold=index == 0, size=14 if index == 0 else 10, color="FF000000")
         row += 1
-    row += 1
 
     header_row = row
     header_fill = PatternFill("solid", fgColor="FFD9D9D9")
@@ -221,13 +222,14 @@ def render_xlsx(
         cell.data_type = "s"
         cell.font = header_font
         cell.fill = header_fill
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=False, shrink_to_fit=True)
         cell.border = border
-    sheet.row_dimensions[header_row].height = 30
+    sheet.row_dimensions[header_row].height = 23
 
     types = {str(column.get("key")): _column_type(column, rows) for column in columns}
     first_data_row = header_row + 1
     for offset, data_row in enumerate(rows, start=first_data_row):
+        sheet.row_dimensions[offset].height = 17
         for index, column in enumerate(columns, start=1):
             key = str(column.get("key"))
             value = data_row.get(key)
@@ -237,16 +239,16 @@ def render_xlsx(
             if column_kind in _NUMERIC_TYPES and _as_number(value):
                 cell.value = value
                 cell.number_format = _MONEY_FORMAT if column_kind == "money" else _NUMBER_FORMAT
-                cell.alignment = Alignment(horizontal="right", vertical="top")
+                cell.alignment = Alignment(horizontal="right", vertical="center", shrink_to_fit=True)
             elif column_kind == "date" and _parse_date(value) is not None:
                 cell.value = _parse_date(value)
                 cell.number_format = _DATE_FORMAT
-                cell.alignment = Alignment(horizontal="left", vertical="top")
+                cell.alignment = Alignment(horizontal="left", vertical="center", shrink_to_fit=True)
             else:
                 cell.value = _text(value)
                 # User-entered descriptions/names must never become formulas.
                 cell.data_type = "s"
-                cell.alignment = Alignment(vertical="top", wrap_text=False)
+                cell.alignment = Alignment(vertical="center", wrap_text=False, shrink_to_fit=True)
             cell.border = border
     last_data_row = first_data_row + len(rows) - 1
 
@@ -266,7 +268,7 @@ def render_xlsx(
                 if types[key] != "money" or len(currencies) <= 1:
                     cell.value = f"=SUM({letter}{first_data_row}:{letter}{last_data_row})"
                 cell.number_format = _MONEY_FORMAT if types[key] == "money" else _NUMBER_FORMAT
-                cell.alignment = Alignment(horizontal="right")
+                cell.alignment = Alignment(horizontal="right", shrink_to_fit=True)
             elif index == 1:
                 cell.value = "សរុប"
         last_data_row = total_row
@@ -276,6 +278,8 @@ def render_xlsx(
         for data_row in rows[:200]:
             width = max(width, len(_text(data_row.get(str(column.get("key"))))) + 2)
         sheet.column_dimensions[get_column_letter(index)].width = min(max(width, 10), 45)
+    if identity.logo:
+        sheet.column_dimensions['A'].width = max(sheet.column_dimensions['A'].width, 14)
 
     sheet.freeze_panes = sheet.cell(row=header_row + 1, column=1)
     if rows:
@@ -318,21 +322,14 @@ def render_pdf(
     letterhead: Letterhead | None = None,
 ) -> bytes:
     """Portrait A4 report with a Khmer font,
-    repeating header, wrapped cells, right-aligned numbers, totals and page
+    compact repeating header, fitted single-line cells, totals and page
     numbers (ទំព័រ X / Y)."""
     from fpdf import FPDF
     from fpdf.enums import Align, XPos, YPos
+    from fpdf.fonts import FontFace
 
     generated_at = datetime.now(ZoneInfo("Asia/Phnom_Penh"))
     identity = letterhead or Letterhead(company)
-    # Wide datasets keep readable type on portrait paper. Repeat the first
-    # source column and a stable row reference across groups; never drop fields.
-    wide = len(columns) > 6
-    groups = [columns] if not wide else [
-        [columns[0], *columns[start:start + 4]]
-        for start in range(1, len(columns), 4)
-    ]
-    group_index = 0
     regular, bold = _report_fonts()
     unicode_ok = regular is not None
 
@@ -348,35 +345,32 @@ def render_pdf(
     class _ReportPDF(FPDF):
         def header(self) -> None:
             top = self.get_y()
+            inset = 36 if identity.logo else 0
             if identity.logo:
-                self.image(identity.logo, x=self.l_margin, y=top, w=28, h=22, keep_aspect_ratio=True)
-            self.set_y(top + 6.5)
-            self.set_x(self.l_margin + 30)
-            self.set_font(family, bold_style, 16)
-            self.multi_cell(self.epw - 60, 9, safe(identity.name), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            self.set_y(max(self.get_y(), top + 22) + 3)
-            self.set_font(family, "", 9)
+                self.image(identity.logo, x=self.l_margin, y=top, w=32, h=25, keep_aspect_ratio=True)
+            self.set_x(self.l_margin + inset)
+            self.set_font(family, bold_style, 17)
+            self.set_text_color(0, 0, 0)
+            self.multi_cell(self.epw - inset, 8, safe(identity.name), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            self.set_font(family, "", 8)
             for line in (identity.description, identity.address, identity.phone, identity.email):
                 if line:
-                    self.set_x(self.l_margin + 30)
-                    self.multi_cell(self.epw - 60, 5, safe(line), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            self.set_y(max(self.get_y(), top + 25) + 3)
+                    self.set_x(self.l_margin + inset)
+                    self.multi_cell(self.epw - inset, 4, safe(line), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            self.set_y(max(self.get_y(), top + (25 if identity.logo else 0)) + 1)
             self.set_font(family, bold_style, 13)
             self.set_text_color(30, 41, 59)
-            self.multi_cell(self.epw, 7, safe(title), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            self.set_font(family, "", 9)
+            self.multi_cell(self.epw, 6, safe(title), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            self.set_font(family, "", 8)
             self.set_text_color(100, 116, 139)
             if subtitle:
-                self.multi_cell(self.epw, 5, safe(subtitle), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                self.multi_cell(self.epw, 4, safe(subtitle), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             meta_label = "កាលបរិច្ឆេទនាំចេញ" if unicode_ok else "Exported"
             rows_label = "ចំនួនប្រតិបត្តិការ" if unicode_ok else "Rows"
-            self.multi_cell(self.epw, 5,
+            self.multi_cell(self.epw, 4,
                 f"{meta_label}: {generated_at.strftime('%Y-%m-%d %H:%M')} · {rows_label}: {len(rows)}",
                 align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            if wide:
-                self.multi_cell(self.epw, 5, f"Column group {group_index + 1} / {len(groups)} · # = row reference",
-                    align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            self.ln(3)
+            self.ln(2)
             self.set_font(family, "", 8)
             self.set_text_color(15, 23, 42)
 
@@ -395,7 +389,7 @@ def render_pdf(
             self.cell(width, 6, page_text, align=Align.R)
 
     pdf = _ReportPDF(orientation="P", unit="mm", format="A4")
-    pdf.set_margins(12, 12, 12)
+    pdf.set_margins(8, 8, 8)
     pdf.set_auto_page_break(auto=True, margin=16)
     pdf.alias_nb_pages()
 
@@ -426,35 +420,51 @@ def render_pdf(
 
     totals = _totals(columns, rows)
     pdf.set_draw_color(203, 213, 225)
-    for group_index, group in enumerate(groups):
-        pdf.add_page()
-        aligns = ([Align.R] if wide else []) + [
-            Align.R if types[str(column.get("key"))] in _NUMERIC_TYPES else Align.L
-            for column in group
-        ]
-        headings = (["#"] if wide else []) + [safe(column.get("label", "")) for column in group]
-        # Reserve only a small gutter for row references, leaving data readable.
-        col_widths = (8, *([((pdf.epw - 8) / len(group))] * len(group))) if wide else None
-        with pdf.table(
-            text_align=tuple(aligns), col_widths=col_widths,
-            line_height=5, padding=1.2, width=pdf.epw,
-            first_row_as_headings=True,
-        ) as table:
-            table.row(headings)
-            for row_index, data_row in enumerate(rows, 1):
-                values = [cell_text(str(column.get("key")), data_row.get(str(column.get("key")))) for column in group]
-                table.row(([str(row_index)] if wide else []) + values)
-            if totals:
-                total_cells = [""] if wide else []
-                for index, column in enumerate(group):
-                    key = str(column.get("key"))
-                    if key in totals:
-                        total_cells.append(_format_money(totals[key]))
-                    elif index == 0:
-                        total_cells.append(total_label)
-                    else:
-                        total_cells.append("")
-                table.row(total_cells)
+    pdf.add_page()
+
+    def single_line(value) -> str:
+        return ' '.join(safe(value).split())
+
+    @lru_cache(maxsize=4096)
+    def text_width(value: str, bold: bool = False) -> float:
+        with pdf.use_font_face(FontFace(size_pt=8, emphasis=bold_style if bold else "")):
+            return pdf.get_string_width(value)
+
+    headings = [single_line(column.get('label', '')) for column in columns]
+    total_cells = [
+        _format_money(totals[str(column.get('key'))]) if str(column.get('key')) in totals
+        else (total_label if index == 0 else '')
+        for index, column in enumerate(columns)
+    ]
+    # Allocate width by actual shaped text, bounding long descriptions so one
+    # verbose field cannot squeeze every numeric column. Individual cells fit
+    # their full value at a smaller size when necessary; no clipping/ellipsis.
+    weights = []
+    for index, column in enumerate(columns):
+        key = str(column.get('key'))
+        needed = max(text_width(headings[index], True), text_width(total_cells[index], True))
+        for row in rows[:200]:
+            needed = max(needed, text_width(single_line(cell_text(key, row.get(key)))))
+        weights.append(min(60, max(14, needed + 2.2)))
+    widths = [pdf.epw * weight / sum(weights) for weight in weights]
+    padding = min(1.1, min(widths) * 0.1)
+    aligns = tuple(Align.R if types[str(column.get('key'))] in _NUMERIC_TYPES else Align.L for column in columns)
+    with pdf.table(text_align=aligns, col_widths=widths, line_height=5,
+                   padding=(0.7, padding), width=pdf.epw, first_row_as_headings=True) as table:
+        def add_row(values, *, bold=False):
+            row = table.row()
+            for index, value in enumerate(values):
+                value = single_line(value)
+                available = widths[index] - 2 * padding
+                measured = text_width(value, bold)
+                size = min(8, 8 * available / measured * 0.96) if measured else 8
+                row.cell(value, style=FontFace(size_pt=size, emphasis=bold_style if bold else ""))
+
+        add_row(headings, bold=True)
+        for data_row in rows:
+            add_row([cell_text(str(column.get('key')), data_row.get(str(column.get('key')))) for column in columns])
+        if totals:
+            add_row(total_cells, bold=True)
 
     return bytes(pdf.output())
 
