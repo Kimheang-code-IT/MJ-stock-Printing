@@ -258,8 +258,8 @@ class StockTransactionItem(Base):
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
-    # Sold-by-area purchase line: Height x Width (metres) become the received
-    # quantity (area_m2). Count-based lines leave all three NULL.
+    # Per-piece Height x Width (metres). area_m2 stores per-piece area;
+    # quantity stores received/billed area after multiplying the manual Qty.
     height: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     width: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     area_m2: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)

@@ -37,7 +37,7 @@ def date_window(start: date, end: date):
     )
 
 
-async def resolve_period(session, period_id, start, end):
+async def resolve_period(session, period_id, start, end, *, customer_id=None, supplier_id=None):
     if period_id:
         if start or end:
             raise ValidationError("Choose an accounting period OR a custom date range")
@@ -45,6 +45,11 @@ async def resolve_period(session, period_id, start, end):
         if not period:
             raise NotFoundError("Accounting period not found")
         return period.start_date, period.end_date, period.period_name
+    if not start and not end:
+        # Party history (customer/supplier-filtered exports) may cover the full history.
+        if customer_id or supplier_id:
+            return None, None, "All dates"
+        raise ValidationError("Select an accounting period or both start and end dates")
     if not start or not end:
         raise ValidationError("Select an accounting period or both start and end dates")
     date_window(start, end)
@@ -70,10 +75,11 @@ class ReportExportService:
     async def _table(self, title, permission, statement, date_column, fields, start, end, note=""):
         if not user_has_permission(self.actor, permission):
             raise AccessDeniedError(f"Export requires {permission}")
-        begin, finish = date_window(start, end)
-        if date_column is not None:
-            bounds = (start, end + timedelta(days=1)) if isinstance(date_column.type, Date) and not isinstance(date_column.type, DateTime) else (begin, finish)
-            statement = statement.where(date_column >= bounds[0], date_column < bounds[1])
+        if start is not None:
+            begin, finish = date_window(start, end)
+            if date_column is not None:
+                bounds = (start, end + timedelta(days=1)) if isinstance(date_column.type, Date) and not isinstance(date_column.type, DateTime) else (begin, finish)
+                statement = statement.where(date_column >= bounds[0], date_column < bounds[1])
         # No silent truncation. One snapshot and stable order cover every row.
         result = await self.session.execute(statement.limit(MAX_ROWS - self.row_count + 1))
         rows = [dict(row) for row in result.mappings()]

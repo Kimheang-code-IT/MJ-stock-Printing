@@ -33,6 +33,13 @@ export function partyDay(value: unknown): string {
   return asText(value).slice(0, 10)
 }
 
+/** Inclusive document-date range shared by the history table and its export. */
+export function partyHistoryInPeriod(value: unknown, start: string, end: string): boolean {
+  const day = partyDay(value)
+  if (!day) return !start && !end
+  return (!start || day >= start) && (!end || day <= end)
+}
+
 export function normalizePartyHistory(
   kind: PartyKind,
   row: Record<string, unknown>,

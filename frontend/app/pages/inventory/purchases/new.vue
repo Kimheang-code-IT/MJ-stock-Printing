@@ -10,6 +10,7 @@ import type {
 } from '~/types/mj/common'
 import type { PurchaseLineInput } from '~/repositories/contracts/entities'
 import { multiplyDecimalSafe } from '~/utils/stock/numbers'
+import { purchaseBilledQuantity } from '~/utils/stock/purchase-amounts'
 import { checkoutPaidNow } from '~/utils/pos/checkout'
 import { buildPurchaseEditLines, buildPurchaseReturnLines } from '~/utils/reports/returns'
 import { apiErrorMessage, apiFieldErrors, camelCaseFieldKey, isApiErrorHandled, registerInlineFieldErrorConsumer } from '~/utils/api/errors'
@@ -369,6 +370,7 @@ const linesTable = computed<ModuleTable>(() => {
       key: 'lines',
       title: t('app.purchase.lines'),
       fitWidth: true,
+      quantityFromArea: false,
       columns: [
         { key: 'name', label: t('app.pos.product'), type: 'text', computed: true, width: 'min-w-40' },
         { key: 'height', label: t('app.pos.height'), type: 'number', computed: true, width: 'w-20 min-w-20 text-right tabular-nums' },
@@ -385,6 +387,8 @@ const linesTable = computed<ModuleTable>(() => {
     key: 'lines',
     title: t('app.purchase.lines'),
   addLabelKey: 'app.ui.addRow',
+  quantityFromArea: false,
+  priceByArea: true,
   // Stretch to the page width (no horizontal scroll on desktop); the Product
   // column flex-fills the remainder. Narrow screens scroll via the wrapper.
   fitWidth: true,
@@ -399,14 +403,13 @@ const linesTable = computed<ModuleTable>(() => {
       width: 'min-w-40',
       optionItems: row => availableProductOptions(row),
     },
-    // Sold-by-area purchase: enter Height × Width (metres) and the quantity
-    // (m²) fills in automatically; otherwise type the quantity directly.
-    { key: 'height', label: t('app.pos.height'), type: 'number', width: 'w-20 min-w-20 text-right tabular-nums' },
-    { key: 'width', label: t('app.pos.width'), type: 'number', width: 'w-20 min-w-20 text-right tabular-nums' },
-    { key: 'areaM2', label: t('app.pos.areaM2'), type: 'number', computed: true, width: 'w-14 min-w-14 text-right tabular-nums' },
+    // Dimensions calculate per-piece m²; Qty stays user-entered.
+    { key: 'height', label: t('app.pos.height'), type: 'number', step: 0.0001, fractionDigits: 4, width: 'w-20 min-w-20 text-right tabular-nums' },
+    { key: 'width', label: t('app.pos.width'), type: 'number', step: 0.0001, fractionDigits: 4, width: 'w-20 min-w-20 text-right tabular-nums' },
+    { key: 'areaM2', label: t('app.pos.areaM2'), type: 'number', computed: true, fractionDigits: 4, width: 'w-14 min-w-14 text-right tabular-nums' },
     // Explicit labelKeys so products-module scoped labels (e.g. "Current
     // Stock") never leak into the purchase form's line columns.
-    { key: 'quantity', label: t('app.fields.quantity'), labelKey: 'app.fields.quantity', type: 'number', required: true, width: 'w-24 min-w-24 text-right tabular-nums' },
+    { key: 'quantity', label: t('app.fields.quantity'), labelKey: 'app.fields.quantity', type: 'number', step: 0.0001, fractionDigits: 4, required: true, width: 'w-24 min-w-24 text-right tabular-nums' },
     { key: 'unitAmount', label: t('app.purchase.unitCost'), type: 'number' },
     { key: 'amount', label: t('app.fields.lineTotal'), type: 'number', computed: true },
   ],
@@ -600,7 +603,8 @@ const pricedLines = computed(() => lines.value.filter((row) => {
 
 const subtotal = computed(() =>
   round2(pricedLines.value.reduce(
-    (sum, row) => sum + round2(multiplyDecimalSafe(Number(row.quantity || 0), Number(row.unitAmount || 0))),
+    (sum, row) => sum + (viewMode.value ? Number(row.amount || 0) : round2(multiplyDecimalSafe(
+      returnMode.value ? Number(row.quantity || 0) : purchaseBilledQuantity(row), Number(row.unitAmount || 0), 2))),
     0,
   )))
 

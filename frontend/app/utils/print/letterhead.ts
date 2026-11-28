@@ -1,4 +1,5 @@
 import { absoluteAssetUrl, escapeHtml } from '~/utils/print/html'
+import { LETTERHEAD_ADDRESS, LETTERHEAD_PHONE } from './brand'
 
 export type DocumentLetterhead = {
   businessName: string
@@ -15,7 +16,7 @@ export function buildLetterheadHtml(input: DocumentLetterhead): string {
     <div class="inv-logo"><img src="${escapeHtml(logo)}" alt=""></div>
     <p class="inv-company-name">${escapeHtml(input.businessName)}</p>
     <div class="inv-company">
-      ${[input.businessDescription, input.businessAddress, input.businessPhone].filter(Boolean).map(line => `<p class="inv-company-line">${escapeHtml(line)}</p>`).join('')}
+      ${[input.businessDescription, LETTERHEAD_ADDRESS, LETTERHEAD_PHONE].filter(Boolean).map(line => `<p class="inv-company-line">${escapeHtml(line)}</p>`).join('')}
     </div>
   </header>`
 }

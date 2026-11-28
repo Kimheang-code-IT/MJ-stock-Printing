@@ -19,6 +19,7 @@ import {
   productImageUrl,
   productUomOptions,
   roundMoney,
+  setLineDimensions,
   uomDisplayQuantity,
   uomDisplayUnitPrice,
   withAdditionalCharge,
@@ -499,23 +500,7 @@ function changeQty(productId: string, delta: number) {
 function updateDimensions(productId: string, height?: number, width?: number) {
   const line = cart.value.find(item => item.productId === productId)
   if (!line || line.isService) return
-  line.height = height
-  line.width = width
-  const area = lineAreaM2(line)
-  line.areaM2 = area ?? undefined
-  if (area == null) {
-    // A cleared pair returns the line to a plain 1-unit count.
-    line.pieces = undefined
-    line.quantity = 1
-    return
-  }
-  // New-sale lines keep an editable piece count (billed m² derives from it).
-  // Return/edit lines store the billed m² in quantity — derive their pieces
-  // once so a dimension edit recomputes the same billed total.
-  if (line.pieces == null) {
-    line.pieces = area > 0 ? Math.max(1, Math.round(Number(line.quantity || 0) / area)) : 1
-  }
-  line.quantity = line.pieces
+  setLineDimensions(line, height, width)
 }
 
 function updatePrice(productId: string, unitPrice: number) {

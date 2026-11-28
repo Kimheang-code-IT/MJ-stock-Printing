@@ -39,6 +39,17 @@ from app.shared.audit.models import AuditLog
 from tests.utils import admin_headers
 
 
+def maintenance_payload(reset=False):
+    return {'confirmation': 'RESET_BUSINESS_DATA' if reset else 'CLEAR_TRANSACTIONS', 'request_id': str(uuid4())}
+
+
+@pytest.fixture
+def recovery_ready(monkeypatch):
+    async def verified(session):
+        return {'backup_id': 'scope-test-backup.dump', 'restore_verified': True}
+    monkeypatch.setattr('app.modules.administration.maintenance.create_verified_recovery', verified)
+
+
 async def _count(session, model) -> int:
     return int(await session.scalar(select(func.count()).select_from(model)) or 0)
 
@@ -150,7 +161,7 @@ async def _seed_activity(client, headers) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_clear_transactions_keeps_inventory_and_master_data(client, db_session):
+async def test_clear_transactions_keeps_inventory_and_master_data(client, db_session, recovery_ready):
     headers = await admin_headers(client)
     seeded = await _seed_activity(client, headers)
     product = seeded["product"]
@@ -160,7 +171,7 @@ async def test_clear_transactions_keeps_inventory_and_master_data(client, db_ses
     assert Decimal(before["stock_in_qty"]) == Decimal("5")
     assert Decimal(before["stock_out_qty"]) == Decimal("2")
 
-    response = await client.post("/api/v1/settings/clear-transactions", headers=headers)
+    response = await client.post("/api/v1/settings/clear-transactions", json=maintenance_payload(), headers=headers)
     assert response.status_code == 200, response.text
     assert response.json()["data"]["cleared"] is True
 
@@ -168,7 +179,6 @@ async def test_clear_transactions_keeps_inventory_and_master_data(client, db_ses
     for model in (
         Sale,
         SaleReturn,
-        StockTransaction,
         PurchaseReturn,
         Payment,
         CustomerDebt,
@@ -176,6 +186,7 @@ async def test_clear_transactions_keeps_inventory_and_master_data(client, db_ses
         Expense,
     ):
         assert await _count(db_session, model) == 0, model.__name__
+    assert await db_session.scalar(select(func.count()).select_from(StockTransaction).where(StockTransaction.transaction_type == 'STOCK_IN')) == 0
 
     # Inventory movements, balances and master data are kept.
     after = (await client.get(f"/api/v1/products/{product['id']}", headers=headers)).json()["data"]
@@ -189,20 +200,23 @@ async def test_clear_transactions_keeps_inventory_and_master_data(client, db_ses
     assert await _count(db_session, Supplier) > 0
     assert await _count(db_session, User) > 0
     assert (await client.get("/api/v1/settings/app-config", headers=headers)).status_code == 200
-    assert await _audit_count(db_session, "transactions_cleared") >= 1
+    assert await _audit_count(db_session, "clear_transactions") >= 1
 
 
 @pytest.mark.asyncio
-async def test_reset_all_data_keeps_users_roles_settings_and_backups(client, db_session):
+async def test_reset_all_data_keeps_users_roles_settings_and_backups(client, db_session, recovery_ready):
     headers = await admin_headers(client)
     await _seed_activity(client, headers)
     assert await _count(db_session, Product) > 0
+    audit_before = await _count(db_session, AuditLog)
+    sequences_before = (await client.get('/api/v1/admin/document-sequences', headers=headers)).json()['data']
+    invoice_before = next(row['next_number'] for row in sequences_before if row['document_type'] == 'INVOICE')
 
-    response = await client.post("/api/v1/settings/reset-data", headers=headers)
+    response = await client.post("/api/v1/settings/reset-data", json=maintenance_payload(True), headers=headers)
     assert response.status_code == 200, response.text
     body = response.json()["data"]
     assert body["cleared"] is True
-    assert body["requiresReauth"] is True
+    assert body["requiresReauth"] is False
 
     # All business data is gone.
     for model in (
@@ -237,11 +251,11 @@ async def test_reset_all_data_keeps_users_roles_settings_and_backups(client, db_
     sequences = (await client.get("/api/v1/admin/document-sequences", headers=headers)).json()["data"]
     assert sequences
     invoice = next(row for row in sequences if row["document_type"] == "INVOICE")
-    assert invoice["next_number"] == 1
+    assert invoice["next_number"] == invoice_before
 
-    # Audit history was cleared, then the reset itself was recorded once.
-    assert await _count(db_session, AuditLog) == 1
-    assert await _audit_count(db_session, "data_reset") == 1
+    # Administration/audit history is kept, and the reset is recorded once.
+    assert await _count(db_session, AuditLog) == audit_before + 1
+    assert await _audit_count(db_session, "reset_business_data") >= 1
 
     # The administrator session and settings still work.
     assert (await client.get("/api/v1/auth/me", headers=headers)).status_code == 200

@@ -1,4 +1,4 @@
-import { roundQty } from '~/utils/stock/numbers'
+import { multiplyDecimalSafe, roundQty } from '~/utils/stock/numbers'
 
 /** One selectable sale UOM for a POS line (base + product alternatives). */
 export type PosLineUom = {
@@ -81,8 +81,21 @@ export function withAdditionalCharge(lines: PosCartLine[], value: unknown, label
 export function lineAreaM2(line: Pick<PosCartLine, 'height' | 'width'>): number | null {
   const height = Number(line.height || 0)
   const width = Number(line.width || 0)
-  if (height > 0 && width > 0) return roundQty(height * width)
+  if (height > 0 && width > 0) return multiplyDecimalSafe(height, width, 4)
   return null
+}
+
+/** Dimension edits must never overwrite the user's Qty, even mid-entry. */
+export function setLineDimensions(line: PosCartLine, height?: number, width?: number): void {
+  const previousArea = line.areaM2 ?? lineAreaM2(line)
+  const pieces = line.pieces ?? (previousArea != null && previousArea > 0
+    ? multiplyDecimalSafe(Number(line.quantity || 0) / previousArea, 1, 4)
+    : Number(line.quantity || 1))
+  line.height = height
+  line.width = width
+  line.areaM2 = lineAreaM2(line) ?? undefined
+  line.pieces = pieces > 0 ? pieces : 1
+  line.quantity = line.pieces
 }
 
 /** Quantity in the product's base UOM (what stock and the backend use). */
@@ -99,7 +112,7 @@ export function lineBaseQuantity(line: Pick<PosCartLine, 'quantity' | 'uomFactor
 export function lineBilledQuantity(line: PosCartLine): number {
   const area = lineAreaM2(line)
   if (area == null || line.pieces == null) return Number(line.quantity || 0)
-  return roundQty(area * Number(line.pieces || 0))
+  return multiplyDecimalSafe(area, Number(line.pieces || 0), 4)
 }
 
 /** Highest piece count allowed by the line's remaining base stock (area lines). */

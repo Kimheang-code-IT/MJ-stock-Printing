@@ -12,86 +12,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, select, update
-
-from app.modules.accounting.models import AccountingPeriod
 from app.modules.administration.service import SETTING_GROUPS, AdministrationService
-from app.modules.pos.models import (
-    Payment,
-    Sale,
-    SaleItem,
-    SaleReturn,
-    SaleReturnItem,
-)
-from app.modules.reports.models import Expense
-from app.modules.setups.models import (
-    Brand,
-    Category,
-    Customer,
-    CustomerDebt,
-    ProductUomPrice,
-    Supplier,
-    SupplierDebt,
-    UnitOfMeasure,
-)
-from app.modules.stock.models import (
-    Product,
-    PurchaseReturn,
-    PurchaseReturnItem,
-    StockBalance,
-    StockMovement,
-    StockTransaction,
-    StockTransactionItem,
-)
-from app.shared.audit.models import AuditLog
-from app.shared.audit.service import record_audit
-from app.shared.documents import allocate_document_number, ensure_default_sequences
-from app.shared.documents.models import DocumentSequence
 
 _MASK = "********"
 _DEFAULT_SHOP_NAME = "MJ Printing"
-
-# Document rows deleted by both maintenance actions. Children come before
-# parents so RESTRICT foreign keys never block the delete:
-#   * sale returns reference sale items (RESTRICT) and sales (RESTRICT);
-#   * customer debts reference sales (RESTRICT);
-#   * supplier debts and purchase returns reference stock transactions
-#     (RESTRICT); purchase return items reference stock transaction items
-#     (RESTRICT).
-# Stock movements and stock balances are deliberately NOT here: they are the
-# inventory ledger that keeps Stock In / Stock Out / Damage / Opening Stock
-# totals on the product list.
-_TRANSACTION_MODELS = (
-    SaleReturnItem,
-    SaleReturn,
-    Payment,
-    CustomerDebt,
-    SaleItem,
-    Sale,
-    Expense,
-    PurchaseReturnItem,
-    PurchaseReturn,
-    SupplierDebt,
-    StockTransactionItem,
-    StockTransaction,
-)
-
-# Everything a factory reset clears (users, roles, permissions, settings and
-# document sequence rows are kept).
-_RESET_MODELS = _TRANSACTION_MODELS + (
-    StockMovement,
-    StockBalance,
-    ProductUomPrice,
-    Product,
-    Customer,
-    Supplier,
-    Category,
-    Brand,
-    UnitOfMeasure,
-    AccountingPeriod,
-    AuditLog,
-)
-
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -172,84 +96,22 @@ async def reset_app_info(service: AdministrationService, *, actor: Any) -> dict:
     return build_app_info(await service.get_settings())
 
 
-async def clear_transactions(service: AdministrationService, *, actor: Any) -> dict:
-    """Delete sales, purchases and finance history; keep inventory + master data.
-
-    Removes sales, sale returns, purchase documents, purchase returns,
-    payments, customer/supplier debts and operating expenses. Master data
-    (products, customers, suppliers, categories, brands, UOMs), settings,
-    audit logs, document sequences, stock movements and stock balances are
-    kept, so the Inventory page still shows Stock In / Stock Out / Damage /
-    Opening Stock totals.
-    """
-    session = service.session
-    for model in _TRANSACTION_MODELS:
-        await session.execute(delete(model))
-    await record_audit(
-        session,
-        action="transactions_cleared",
-        module="administration",
-        user_id=actor.id,
-        entity_type="system",
-        entity_id=actor.id,
-        new_values={"scope": "sales_purchases_finance", "inventory_kept": True},
-    )
-    await session.commit()
-    return {
-        "cleared": True,
-        "message": "Sales, purchase and finance transactions cleared",
-    }
+async def clear_transactions(service: AdministrationService, *, actor: Any, payload=None) -> dict:
+    """Confirmed commerce/finance cleanup preserving inventory and administration."""
+    from app.core.exceptions import ConflictError
+    from app.modules.administration.maintenance import maintain_business_data
+    if payload is None:
+        raise ConflictError('Confirm the maintenance action before continuing.')
+    return await maintain_business_data(service.session, actor=actor, payload=payload, reset=False)
 
 
-async def reset_all_data(service: AdministrationService, *, actor: Any) -> dict:
-    """Factory reset: clear all business data, keep users/roles/settings.
-
-    Deletes products, master data, every transaction (sales, purchases,
-    returns, payments, debts, expenses), stock movements/balances, accounting
-    periods and audit history. Users, roles, permissions, system settings,
-    document sequence rows (counters reset to 1) and local backup files are
-    kept. The Walk-in Customer and default UOM catalog are re-created so POS
-    and product entry keep working immediately.
-    """
-    session = service.session
-    for model in _RESET_MODELS:
-        await session.execute(delete(model))
-
-    # Keep the sequence definitions (administration data) but start numbering
-    # from 1 again; ensure_default_sequences self-heals any missing rows.
-    await session.execute(update(DocumentSequence).values(next_number=1))
-    await ensure_default_sequences(session)
-
-    # Bootstrap master data the app needs to function on an empty database.
-    from app.modules.setups.service import seed_default_uoms
-
-    await seed_default_uoms(session)
-    walk_in = await session.scalar(select(Customer).where(Customer.is_walk_in.is_(True)))
-    if walk_in is None:
-        session.add(
-            Customer(
-                code=await allocate_document_number(session, "CUSTOMER"),
-                name="Walk-in Customer",
-                is_walk_in=True,
-            )
-        )
-        await session.flush()
-
-    await record_audit(
-        session,
-        action="data_reset",
-        module="administration",
-        user_id=actor.id,
-        entity_type="system",
-        entity_id=actor.id,
-        new_values={"scope": "all_business_data", "kept": ["users", "roles", "settings", "backups"]},
-    )
-    await session.commit()
-    return {
-        "cleared": True,
-        "requiresReauth": True,
-        "message": "All business data reset. Users, roles, settings and backups were kept.",
-    }
+async def reset_all_data(service: AdministrationService, *, actor: Any, payload=None) -> dict:
+    """Confirmed business reset preserving users/roles/settings/audit/sequences."""
+    from app.core.exceptions import ConflictError
+    from app.modules.administration.maintenance import maintain_business_data
+    if payload is None:
+        raise ConflictError('Confirm the maintenance action before continuing.')
+    return await maintain_business_data(service.session, actor=actor, payload=payload, reset=True)
 
 
 # ------------------------------------------------------------- App Config

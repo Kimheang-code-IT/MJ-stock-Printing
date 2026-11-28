@@ -1,5 +1,10 @@
 # 07 — FastAPI Modules, API Contracts and Database Migration Strategy
 
+## Maintenance and dimensional-quantity contract follow-up (2026-11-28)
+
+- `POST /settings/reset-data` requires `{ "confirmation": "RESET_BUSINESS_DATA", "request_id": "<unique opaque key>" }`; `/settings/clear-transactions` requires `CLEAR_TRANSACTIONS` with its own key. Both keep the existing `settings.update` permission. A successful envelope includes `cleared`, `scope`, `removed` counts, `backup_id`, `restore_verified` and `requiresReauth: false`. Invalid/missing confirmation, backup/restore failure or lock conflict cannot delete business rows. Reusing a completed key for the same actor/action returns the saved audit result; reusing it for a different action is rejected. See docs/06 for exact preservation scopes and PostgreSQL restore prerequisites.
+- Purchase input `items[].quantity` is the manually entered piece count when Height/Width are provided; billable/base quantity is rounded per-piece area × Qty. Count lines remain plain quantity. Operation output `items[].quantity` remains canonical billed/stock quantity and now additionally returns derived `pieces` for dimensional lines. Editing clients must send entered pieces rather than re-sending billed quantity with dimensions. `height`, `width`, `area_m2`, quantities and money keep their existing NUMERIC columns; this is request/read-projection behavior, not a migration. Draft confirmation consumes saved base quantities; return APIs retain canonical base quantities.
+
 > **DECISION 2026-11 — Accounting ledger subsystem REMOVED (business approval).**
 > The `accounting` module now contains **only** Accounting Periods
 > (`/api/v1/admin/accounting-periods`). The `/admin/accounts`,

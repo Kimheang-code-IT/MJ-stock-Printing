@@ -620,19 +620,15 @@ class StockOperationService:
                 field_errors={"items": "Height and width required"},
             )
         if height is not None and width is not None:
-            area_m2 = _q4(Decimal(height) * Decimal(width))
-            quantity = area_m2
-            if quantity <= 0:
-                raise ValidationError(
-                    "Line area must be greater than zero", field_errors={"items": "Invalid area"}
-                )
-        else:
-            quantity = _q4(Decimal(item.quantity))
-            if quantity <= 0:
-                raise ValidationError(
-                    "Line quantity must be greater than zero",
-                    field_errors={"items": "Invalid quantity"},
-                )
+            area_m2 = (Decimal(height) * Decimal(width)).quantize(FOUR, rounding=ROUND_HALF_UP)
+        quantity = _q4(Decimal(item.quantity))
+        if area_m2 is not None:
+            quantity = (area_m2 * quantity).quantize(FOUR, rounding=ROUND_HALF_UP)
+        if quantity <= 0:
+            raise ValidationError(
+                "Line billed quantity (area × Qty) must be greater than zero",
+                field_errors={"items": "Invalid quantity"},
+            )
         # unit_cost is per unit; the transaction line keeps the
         # document-currency cost, while the cost ledger keeps the unit
         # cost converted to the canonical USD currency.
@@ -1948,6 +1944,8 @@ class StockOperationService:
                     height=item.height,
                     width=item.width,
                     area_m2=item.area_m2,
+                    pieces=(Decimal(item.quantity) / Decimal(item.area_m2)).quantize(FOUR, rounding=ROUND_HALF_UP)
+                    if item.area_m2 is not None and item.area_m2 > 0 else None,
                     system_quantity=item.system_quantity,
                     actual_quantity=item.actual_quantity,
                     reason=item.reason,

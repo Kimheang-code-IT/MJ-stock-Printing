@@ -12,6 +12,7 @@ from app.api.deps import envelope, get_current_user, get_db_session, require_per
 from app.core.config import settings as app_settings
 from app.modules.administration import settings_service
 from app.modules.administration.service import AdministrationService
+from app.modules.administration.maintenance import MaintenanceRequest
 from app.modules.auth.models import User
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -159,23 +160,19 @@ async def reset_app_info(
 
 @router.post("/reset-data")
 async def reset_all_data(
+    payload: MaintenanceRequest,
     db: AsyncSession = Depends(get_db_session),
     actor: User = Depends(require_permission("settings.update")),
 ) -> dict:
-    """Factory reset: clear all business data, keep users, roles and settings.
-
-    Stock, master data, transactions, accounting periods and audit history are
-    deleted. Users, roles, permissions, system settings, document sequence
-    definitions and local backup files are preserved.
-    """
-    return envelope(await settings_service.reset_all_data(AdministrationService(db), actor=actor))
+    """Reset business data after a verified recovery; administration survives."""
+    return envelope(await settings_service.reset_all_data(AdministrationService(db), actor=actor, payload=payload))
 
 
 @router.post("/clear-transactions")
 async def clear_transactions(
+    payload: MaintenanceRequest,
     db: AsyncSession = Depends(get_db_session),
     actor: User = Depends(require_permission("settings.update")),
 ) -> dict:
-    """Delete all sales + purchases (movements, returns, debts, payments,
-    delivery notes) and zero product stock. Master data and settings remain."""
-    return envelope(await settings_service.clear_transactions(AdministrationService(db), actor=actor))
+    """Remove commerce/finance documents, retaining inventory and administration."""
+    return envelope(await settings_service.clear_transactions(AdministrationService(db), actor=actor, payload=payload))

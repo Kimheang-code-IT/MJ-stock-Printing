@@ -213,7 +213,7 @@ const invoiceError = ref<string | null>(null)
 const invoice = ref<SaleReceipt | null>(null)
 
 const canOpenInvoice = (row: HistoryRow) =>
-  props.kind === 'stock_out' && row.referenceType === 'sale' && Boolean(row.referenceId)
+  props.kind === 'stock_out' && row.referenceType === 'sale' && Boolean(row.referenceId) && row.invoiceAvailable !== false
 
 async function openInvoice(row: HistoryRow) {
   if (!canOpenInvoice(row)) return

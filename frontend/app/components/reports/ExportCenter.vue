@@ -38,6 +38,7 @@ const scopes = computed(() => definitions.filter(item => (!props.partyKind || it
 const isParty = computed(() => scope.value === 'customer' || scope.value === 'supplier')
 const selectedPeriod = computed(() => periods.value.find(row => row.id === periodId.value))
 const periodItems = computed(() => [
+  ...(isParty.value ? [{ value: 'all-dates', label: 'All dates (full history)' }] : []),
   { value: 'custom', label: 'Custom date range' },
   ...periods.value.map(row => ({ value: String(row.id), label: `${row.name || row.period_name} · ${row.startDate || row.start_date} → ${row.endDate || row.end_date} · ${row.status}` })),
 ])
@@ -47,7 +48,7 @@ const partyItems = computed(() => {
   return items
 })
 const valid = computed(() => scopes.value.some(item => item.value === scope.value)
-  && (periodId.value !== 'custom' || (start.value && end.value && start.value <= end.value))
+  && (periodId.value === 'all-dates' || periodId.value !== 'custom' || (start.value && end.value && start.value <= end.value))
   && (!isParty.value || partyId.value))
 
 async function loadPeriods() {
@@ -83,7 +84,7 @@ watch(open, async (value) => {
   try { await Promise.all([loadPeriods(), loadParties()]) }
   catch (err) { error.value = apiErrorMessage(err, 'Unable to load accounting periods') }
 })
-watch(scope, () => { partyId.value = props.partyKind === scope.value ? props.partyId || '' : ''; parties.value = []; void loadParties() })
+watch(scope, () => { partyId.value = props.partyKind === scope.value ? props.partyId || '' : ''; parties.value = []; if (periodId.value === 'all-dates' && !isParty.value) periodId.value = 'custom'; void loadParties() })
 watch(() => [props.partyId, props.partyKind], () => {
   scope.value = props.partyKind || scopes.value[0]?.value || 'all'
   partyId.value = props.partyId || ''
@@ -100,7 +101,7 @@ async function download(format: 'xlsx' | 'pdf') {
   try {
     await downloadSystemExport({
       scope: scope.value, format,
-      ...(periodId.value === 'custom' ? { start_date: start.value.slice(0, 10), end_date: end.value.slice(0, 10) } : { period_id: periodId.value }),
+      ...(periodId.value === 'custom' ? { start_date: start.value.slice(0, 10), end_date: end.value.slice(0, 10) } : periodId.value === 'all-dates' ? {} : { period_id: periodId.value }),
       ...(scope.value === 'customer' ? { customer_id: partyId.value } : {}),
       ...(scope.value === 'supplier' ? { supplier_id: partyId.value } : {}),
     })
@@ -130,7 +131,6 @@ async function download(format: 'xlsx' | 'pdf') {
     :loading="busy"
   >
     <div class="space-y-5">
-      <p class="text-sm text-muted">Generate a general report and detailed histories with the same company letterhead as your invoice.</p>
       <UFormField label="Report">
         <USelect
           v-model="scope"
@@ -173,9 +173,6 @@ async function download(format: 'xlsx' | 'pdf') {
       </UFormField>
       <p v-else-if="selectedPeriod" class="text-sm text-muted">{{ selectedPeriod.startDate || selectedPeriod.start_date }} → {{ selectedPeriod.endDate || selectedPeriod.end_date }}</p>
       <div class="rounded-lg border border-default p-3 text-sm text-muted space-y-1">
-        <p>Excel: one workbook, with a general summary and a sheet for each dataset.</p>
-            <p>PDF: one ZIP containing A4 portrait reports only, including customer and supplier reports. Dates use Cambodia time. Closed periods remain available.</p>
-        <p>AR/AP balances are current for documents created in the selected period. They are not historical closing balances.</p>
         <p v-if="scope === 'all'">Whole system also includes current inventory, customers, suppliers, categories, brands, UOMs and product UOM prices.</p>
       </div>
       <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>

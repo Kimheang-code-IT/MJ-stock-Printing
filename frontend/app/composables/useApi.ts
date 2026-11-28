@@ -12,6 +12,7 @@ import { ApiEndpoints } from '~/utils/constants/api-endpoints'
 
 type ApiRequestOptions = {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
+  timeout?: number
   headers?: Record<string, string>
   body?: Record<string, unknown> | BodyInit | null
   query?: object | TableQueryParams
@@ -177,7 +178,7 @@ export function useApi() {
           method,
           query: compactQuery(options.query),
           signal: controller.signal,
-          timeout: Number(config.public.apiTimeoutMs) || 30000,
+          timeout: options.timeout ?? (Number(config.public.apiTimeoutMs) || 30000),
           credentials: 'omit',
           headers,
           async onResponseError({ response }) {

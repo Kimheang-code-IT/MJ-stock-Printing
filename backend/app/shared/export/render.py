@@ -328,7 +328,6 @@ def render_pdf(
     from fpdf.enums import Align, XPos, YPos
     from fpdf.fonts import FontFace
 
-    generated_at = datetime.now(ZoneInfo("Asia/Phnom_Penh"))
     identity = letterhead or Letterhead(company)
     regular, bold = _report_fonts()
     unicode_ok = regular is not None
@@ -351,25 +350,23 @@ def render_pdf(
             self.set_x(self.l_margin + inset)
             self.set_font(family, bold_style, 17)
             self.set_text_color(0, 0, 0)
-            self.multi_cell(self.epw - inset, 8, safe(identity.name), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            self.multi_cell(self.epw - 2 * inset, 8, safe(identity.name), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             self.set_font(family, "", 8)
             for line in (identity.description, identity.address, identity.phone, identity.email):
                 if line:
                     self.set_x(self.l_margin + inset)
-                    self.multi_cell(self.epw - inset, 4, safe(line), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                    self.multi_cell(self.epw - 2 * inset, 4, safe(line), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             self.set_y(max(self.get_y(), top + (25 if identity.logo else 0)) + 1)
             self.set_font(family, bold_style, 13)
             self.set_text_color(30, 41, 59)
             self.multi_cell(self.epw, 6, safe(title), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            self.set_font(family, "", 8)
-            self.set_text_color(100, 116, 139)
+            self.set_font(family, "", 10)
+            self.set_text_color(0, 0, 0)
             if subtitle:
-                self.multi_cell(self.epw, 4, safe(subtitle), align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            meta_label = "កាលបរិច្ឆេទនាំចេញ" if unicode_ok else "Exported"
+                self.multi_cell(self.epw, 5, safe(subtitle), align=Align.L, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             rows_label = "ចំនួនប្រតិបត្តិការ" if unicode_ok else "Rows"
-            self.multi_cell(self.epw, 4,
-                f"{meta_label}: {generated_at.strftime('%Y-%m-%d %H:%M')} · {rows_label}: {len(rows)}",
-                align=Align.C, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            self.multi_cell(self.epw, 5, f"{rows_label}: {len(rows)}",
+                align=Align.L, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             self.ln(2)
             self.set_font(family, "", 8)
             self.set_text_color(15, 23, 42)
@@ -419,7 +416,7 @@ def render_pdf(
         return safe(value)
 
     totals = _totals(columns, rows)
-    pdf.set_draw_color(203, 213, 225)
+    pdf.set_draw_color(0, 0, 0)
     pdf.add_page()
 
     def single_line(value) -> str:
@@ -448,7 +445,7 @@ def render_pdf(
         weights.append(min(60, max(14, needed + 2.2)))
     widths = [pdf.epw * weight / sum(weights) for weight in weights]
     padding = min(1.1, min(widths) * 0.1)
-    aligns = tuple(Align.R if types[str(column.get('key'))] in _NUMERIC_TYPES else Align.L for column in columns)
+    aligns = tuple(Align.C for column in columns)
     with pdf.table(text_align=aligns, col_widths=widths, line_height=5,
                    padding=(0.7, padding), width=pdf.epw, first_row_as_headings=True) as table:
         def add_row(values, *, bold=False):

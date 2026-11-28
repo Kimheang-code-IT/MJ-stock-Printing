@@ -95,7 +95,8 @@ async def export_system(payload: SystemExportRequest, actor: User = Depends(get_
     async with SessionFactory() as session:
         async with session.begin():
             await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-            start, end, period_name = await resolve_period(session, payload.period_id, payload.start_date, payload.end_date)
+            start, end, period_name = await resolve_period(session, payload.period_id, payload.start_date, payload.end_date,
+                                                           customer_id=payload.customer_id, supplier_id=payload.supplier_id)
             tables = await ReportExportService(session, actor).tables(
                 scope=payload.scope, customer_id=payload.customer_id, supplier_id=payload.supplier_id,
                 start=start, end=end,
@@ -109,14 +110,15 @@ async def export_system(payload: SystemExportRequest, actor: User = Depends(get_
                     raise NotFoundError("Customer/supplier not found")
                 party_label = f"{party.name} · {party.phone or ''} · {party.address or ''}"
             identity = await report_letterhead(session)
-    subtitle = f"{period_name}: {start} to {end} · Asia/Phnom_Penh"
+    subtitle = f"All dates · Asia/Phnom_Penh" if period_name == "All dates" else f"{period_name}: {start} to {end} · Asia/Phnom_Penh"
     party_id = payload.customer_id or payload.supplier_id
     if party_id:
         subtitle += f" · {party_label}"
     content, media_type, extension = await run_in_threadpool(
         render_report_bundle, tables=tables, fmt=payload.format, subtitle=subtitle, letterhead=identity,
     )
-    filename = export_filename(f"{payload.scope}-{start}-{end}", extension)
+    name_span = "all" if period_name == "All dates" else f"{start}-{end}"
+    filename = export_filename(f"{payload.scope}-{name_span}", extension)
     return Response(content, media_type=media_type, headers={
         "Content-Disposition": f'attachment; filename="{filename}"',
         "Content-Length": str(len(content)), "Cache-Control": "no-store",

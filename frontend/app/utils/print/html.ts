@@ -70,16 +70,16 @@ export const PAPER_STYLES: Record<PrintPaperSize, {
   /** Page-1 slack so rounding never spills the footer onto page 2 (mm). */
   safetyMm: number
 }> = {
-  // A4: 297mm page − 2 × 8mm margins. rowMm includes a little extra padding.
+  // A4: 297mm page − 2 × 5mm margins. rowMm includes a little extra padding.
   A4: {
     page: 'A4',
-    marginMm: 8,
+    marginMm: 5,
     scalePx: 1,
-    printableMm: 281,
+    printableMm: 287,
     rowMm: 6.5,
     tableHeadMm: 14,
     headerMm: 85,
-    footerMm: 88,
+    footerMm: 105,
     safetyMm: 5,
   },
 }
@@ -150,26 +150,30 @@ html, body {
 /* Balanced side columns center the title/details on the physical sheet;
    the logo remains centered in the left-hand zone of the reference form. */
 .inv-letterhead {
+  position: relative;
   display: grid;
   grid-template-columns: 20% 60% 20%;
   grid-template-rows: auto auto;
   row-gap: ${px(2)};
   align-items: center;
-  min-height: ${px(96)};
-  margin: ${px(4)} 0 ${px(6)};
-  padding-bottom: ${px(4)};
+  align-content: center;
+  min-height: ${px(100)};
+  margin: 0 0 ${px(4)};
 }
 .inv-logo {
-  grid-column: 1;
-  grid-row: 1 / span 2;
-  width: 100%;
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20%;
   box-sizing: border-box;
   padding: 0 ${px(8)};
 }
 .inv-logo img {
   display: block;
-  width: 100%;
-  max-height: ${px(76)};
+  width: 180%;
+  margin-left: -40%;
+  max-height: ${px(136.8)};
   object-fit: contain;
   object-position: center;
 }
@@ -189,7 +193,7 @@ html, body {
   overflow-wrap: anywhere;
 }
 .inv-company-line {
-  font-size: ${px(BASE_PX.font - 1)};
+  font-size: ${px(BASE_PX.font - 3)};
   line-height: 1.35;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -199,7 +203,7 @@ html, body {
   display: flex;
   justify-content: space-between;
   gap: 14px;
-  margin: 0 ${px(2)} ${px(14)};
+  margin: 0 0 ${px(6)};
 }
 .inv-info-left {
   flex: 0 1 55%;
@@ -292,14 +296,16 @@ th.num { text-align: center; }
 td.num { text-align: right; }
 /* Unit / Qty / Price read centred on the product lines. */
 td.center, th.center { text-align: center; }
-td.product { text-align: center; font-weight: 600; word-wrap: break-word; overflow-wrap: anywhere; }
-/* Product lines: slightly taller + bigger for easier reading, still compact
-   enough that the page-1 budget holds many rows. */
+td.product { text-align: center; font-weight: 400; word-wrap: break-word; overflow-wrap: anywhere; }
+/* Compact product text; headings retain their stronger visual hierarchy. */
 table.lines th, table.lines td {
   padding: ${px(BASE_PX.padY)} ${px(BASE_PX.padX)};
-  font-size: ${px(BASE_PX.font + 1)};
+  font-size: ${px(BASE_PX.font - 1)};
 }
 table.lines thead th {
+  background: #dce6f1;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
   padding: ${px(2)} ${px(BASE_PX.padX)};
   line-height: 1.15;
 }
@@ -371,6 +377,10 @@ table.inv-summary {
   line-height: 1.55;
 }
 .inv-thanks p:first-child { font-weight: 700; }
+.document-notes { color: #c8272a; font-size: 11px; line-height: 1.45; }
+.document-notes > p { text-decoration: underline; margin: 0 0 4px; }
+.document-notes ul { margin: 0; padding-left: 14px; list-style: disc; }
+.document-notes li { margin: 0 0 2px; }
 table.inv-summary td {
   padding: ${pad};
   vertical-align: middle;

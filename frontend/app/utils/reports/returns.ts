@@ -1,5 +1,7 @@
 import type { AppRecord } from '~/config/admin-seed'
 import { roundMoney } from '~/utils/pos/cart'
+import { roundQty } from '~/utils/stock/numbers'
+import { purchaseEnteredQuantity } from '~/utils/stock/purchase-amounts'
 
 export type ReturnDocumentKind = 'sale' | 'purchase'
 
@@ -61,7 +63,7 @@ export function buildPurchaseEditLines(
 ): PurchaseReturnLineDraft[] {
   return documentLines(doc).map((line) => {
     const product = productById.get(String(line.productId || '')) || null
-    const qty = roundMoney(Number(line.quantity || 0))
+    const qty = purchaseEnteredQuantity(line.quantity, line.areaM2)
     const cost = Number(line.price || line.unitCost || 0)
     return {
       lineId: String(line.id || ''),
@@ -70,7 +72,7 @@ export function buildPurchaseEditLines(
       quantity: qty,
       unitAmount: cost,
       returnableQuantity: qty,
-      amount: roundMoney(qty * cost),
+      amount: roundMoney(Number(line.total ?? line.lineTotal ?? Number(line.quantity || 0) * cost)),
       height: line.height == null ? null : Number(line.height),
       width: line.width == null ? null : Number(line.width),
       areaM2: line.areaM2 == null ? null : Number(line.areaM2),
@@ -111,7 +113,7 @@ export function buildPurchaseReturnLines(
     .filter(line => Number(line.returnableQuantity || 0) > 0)
     .map((line) => {
       const product = productById.get(String(line.productId || '')) || null
-      const qty = roundMoney(Number(line.returnableQuantity || 0))
+      const qty = roundQty(Number(line.returnableQuantity || 0))
       const cost = Number(line.price || line.unitCost || 0)
       return {
         lineId: String(line.id || ''),

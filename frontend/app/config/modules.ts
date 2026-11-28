@@ -54,6 +54,8 @@ export type ModuleLineColumn = {
   searchable?: boolean
   computed?: boolean
   required?: boolean
+  step?: number
+  fractionDigits?: number
   labelKey?: string
   inlineFields?: Array<{ key: string, label: string, labelKm?: string, labelKey?: string }>
 }
@@ -71,6 +73,9 @@ export type ModuleTable = {
   /** Fit the enclosing page width (no min-width / horizontal scroll on
    *  desktop) with denser cell padding; narrow screens still scroll. */
   fitWidth?: boolean
+  /** Keep manually entered purchase quantities independent from dimensions. */
+  quantityFromArea?: boolean
+  priceByArea?: boolean
 }
 
 export const FILE_ATTACHMENT_COLUMNS: ModuleLineColumn[] = [

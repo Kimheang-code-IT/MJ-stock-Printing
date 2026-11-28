@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { normalizePartyHistory, partyDay } from '../app/utils/party/ledger'
+import { normalizePartyHistory, partyDay, partyHistoryInPeriod } from '../app/utils/party/ledger'
 
 describe('party history normalizer', () => {
+  it('exports only rows inside the inclusive chosen period, including the end day', () => {
+    const dates = ['2026-10-31T23:59:59Z', '2026-11-01T00:00:00Z', '2026-11-28T23:59:59Z', '2026-11-29T00:00:00Z', null]
+    expect(dates.filter(date => partyHistoryInPeriod(date, '2026-11-01', '2026-11-28'))).toEqual(dates.slice(1, 3))
+    expect(partyHistoryInPeriod(null, '', '')).toBe(true)
+    expect(partyHistoryInPeriod('2026-11-28', '', '2026-11-28')).toBe(true)
+    expect(partyHistoryInPeriod('2026-11-28', '2026-11-28', '')).toBe(true)
+    expect(partyHistoryInPeriod('2026-11-28', '2026-11-29', '2026-11-01')).toBe(false)
+  })
   it('maps a customer sale-history row', () => {
     const row = normalizePartyHistory('customer', {
       id: 's1',

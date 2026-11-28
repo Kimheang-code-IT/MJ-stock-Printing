@@ -7,7 +7,6 @@ from uuid import UUID
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 PAYMENT_METHODS = {"CASH", "BANK_QR", "CUSTOMER_DEBT"}
-TENDER_METHODS = {"CASH", "BANK_QR"}
 
 
 def _utcnow() -> datetime:
@@ -90,9 +89,10 @@ class SaleCreateRequest(BaseModel):
     to selected prior customer debts via included_debt_ids and never inflates
     the current sale total.
 
-    Canonical payment methods: CASH | BANK_QR | CUSTOMER_DEBT. The UI's
-    display labels map one-to-one: Cash→CASH, Card / Mobile Payment /
-    Bank Transfer→BANK_QR (cashless tender), Credit→CUSTOMER_DEBT."""
+    Cash→CASH and Bank→BANK_QR describe the tender, not whether the sale
+    is settled. Zero paid is allowed; the service requires a registered
+    customer for any outstanding balance. CUSTOMER_DEBT remains accepted
+    for existing API clients."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -155,8 +155,6 @@ class SaleCreateRequest(BaseModel):
             raise ValueError("payment_method must be CASH, BANK_QR or CUSTOMER_DEBT")
         if self.payment_method == "CUSTOMER_DEBT" and self.deposit_method is None:
             self.deposit_method = "CASH"
-        if self.payment_method in TENDER_METHODS and self.amount_received <= 0:
-            raise ValueError("amount_received must be greater than zero")
         return self
 
 

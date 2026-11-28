@@ -62,7 +62,7 @@ describe('print documents', () => {
 
   it('uses A4 page CSS and iframe size by default and when A4 is chosen', () => {
     const css = printPageCss('A4')
-    expect(css).toContain('@page { size: A4 portrait; margin: 8mm; }')
+    expect(css).toContain('@page { size: A4 portrait; margin: 5mm; }')
     expect(css).toContain('font-family: "Hanuman", "Khmer OS Content", "Khmer OS", "Noto Sans Khmer", sans-serif')
     // Offline printing: the bundled OFL font is embedded via local @font-face,
     // never a remote Google Fonts request.

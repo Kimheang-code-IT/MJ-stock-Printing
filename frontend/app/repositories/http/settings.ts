@@ -59,12 +59,12 @@ export function createHttpAppConfigRepository(): AppConfigRepository {
     resetAllData: async () => unwrapApiData(
       await api.post<ResetAllDataResult | ApiResponse<ResetAllDataResult>>(ApiEndpoints.RESET_ALL_DATA, {
         confirmation: 'RESET_BUSINESS_DATA', request_id: createClientId('maintenance'),
-      }),
+      }, { timeout: 900000, cancelPrevious: false }),
     ),
     clearTransactions: async () => unwrapApiData(
       await api.post<ClearTransactionsResult | ApiResponse<ClearTransactionsResult>>(ApiEndpoints.CLEAR_TRANSACTIONS, {
         confirmation: 'CLEAR_TRANSACTIONS', request_id: createClientId('maintenance'),
-      }),
+      }, { timeout: 900000, cancelPrevious: false }),
     ),
     runBackupNow: async () => unwrapApiData(
       await api.post<BackupRunResult | ApiResponse<BackupRunResult>>(ApiEndpoints.BACKUP_RUN, {}),

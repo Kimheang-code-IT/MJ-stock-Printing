@@ -10,6 +10,7 @@ import { fileTableRowBy, fileTableRowCreated, fileTableRowName, filePreviewHref,
 import { fileTypeIcon } from '~/utils/file-icon'
 import { formatDate, formatDateTime, formatMoney, formatNumber } from '~/utils/format/format-service'
 import { appTableUiCompactReadonly, appTableUiLine, appTableUiLineFit } from '~/utils/table/theme'
+import { purchaseAreaM2, purchaseBilledQuantity } from '~/utils/stock/purchase-amounts'
 
 const props = withDefaults(defineProps<{
   table: ModuleTable
@@ -147,7 +148,7 @@ function displayValue(column: ModuleLineColumn, value: unknown, row?: Record<str
       if (column.key === 'total' && currency) return formatMoney(number, currency)
       return formatMoney(number, currency)
     }
-    return formatNumber(number, { maximumFractionDigits: 2, minimumFractionDigits: 0 })
+    return formatNumber(number, { maximumFractionDigits: column.fractionDigits ?? 2, minimumFractionDigits: 0 })
   }
   if (column.type === 'date') return formatDate(value)
   if (column.type === 'datetime') return formatDateTime(value)
@@ -275,19 +276,22 @@ function updateCell(index: number, key: string, value: unknown) {
   if (props.table.key === 'lines') {
     const row = next[index]
     if (!row) return
-    // Sold-by-area line (purchase/sale): Height × Width (metres) becomes the
-    // quantity (m²). Only rows that actually carry dimension keys are affected,
-    // so delivery-note lines (no height/width) are untouched.
+    // Dimensional rows calculate area; purchases explicitly keep Qty manual.
+    // Tables without dimensions retain their existing behavior.
     let line = row
     if ('height' in row || 'width' in row) {
       const height = Number(row.height || 0)
       const width = Number(row.width || 0)
       if (height > 0 && width > 0) {
-        const area = Number((height * width).toFixed(4))
-        line = { ...row, areaM2: area, quantity: area }
+        const area = purchaseAreaM2({ height, width }) ?? 0
+        line = { ...row, areaM2: area, ...(props.table.quantityFromArea === false ? {} : { quantity: area }) }
+      }
+      else if (props.table.quantityFromArea === false) {
+        line = { ...row, areaM2: 0 }
       }
     }
-    const taxable = Math.max(0, Number(line.quantity || 0) * Number(line.unitAmount || 0))
+    const billed = props.table.priceByArea ? purchaseBilledQuantity(line) : Number(line.quantity || 0)
+    const taxable = Math.max(0, billed * Number(line.unitAmount || 0))
     const tax = Number(line.taxAmount || line.tax || 0)
     next[index] = { ...line, amount: Number((taxable + tax).toFixed(2)) }
   }
@@ -460,6 +464,8 @@ const columns = computed<TableColumn<Record<string, unknown>>[]>(() => {
             inputProps.inline = true
           }
           else {
+            if (column.step != null) inputProps.step = column.step
+            if (column.fractionDigits != null) inputProps.formatOptions = { maximumFractionDigits: column.fractionDigits }
             inputProps.increment = false
             inputProps.decrement = false
             inputProps.ui = { base: 'text-right tabular-nums' }

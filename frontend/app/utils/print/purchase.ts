@@ -2,6 +2,8 @@ import { escapeHtml, printHtmlDocument, printPageCss, type PrintPaperSize } from
 import { buildLetterheadHtml } from '~/utils/print/letterhead'
 import { printDocColgroup, printDocFillerRow, printDocHeadRow, printDocNote, printDocMeta, printDocSignatures } from '~/utils/print/document'
 import { formatDate, formatNumber } from '~/utils/format/format-service'
+import { purchaseBilledQuantity, purchaseEnteredQuantity } from '~/utils/stock/purchase-amounts'
+import { multiplyDecimalSafe } from '~/utils/stock/numbers'
 
 /**
  * Bilingual Khmer/English A4 purchase document (docs/04 Purchase Report
@@ -19,6 +21,9 @@ export type PurchasePrintLine = {
   height?: number
   width?: number
   areaM2?: number
+  /** Saved base quantity and amount take precedence on historical reprints. */
+  billedQuantity?: number
+  lineTotal?: number
 }
 
 export type PurchasePrintInput = {
@@ -53,6 +58,8 @@ export function buildPurchaseDocumentHtml(
   const currency = input.currency || 'USD'
   const exchangeRate = Number(input.exchangeRate || 0)
   const money = (value: number) => formatPrintMoney(value, currency)
+  const amount = (line: PurchasePrintLine) => line.lineTotal
+    ?? multiplyDecimalSafe(line.billedQuantity ?? purchaseBilledQuantity(line), line.unitPrice, 2)
 
   const lineRows = input.lines.map((line, index) => `
     <tr>
@@ -63,10 +70,10 @@ export function buildPurchaseDocumentHtml(
       <td class="num center">${dimensionCell(line.areaM2)}</td>
       <td class="num center">${escapeHtml(formatNumber(line.quantity, { maximumFractionDigits: 4 }))}</td>
       <td class="num center">${money(line.unitPrice)}</td>
-      <td class="num">${money(line.quantity * line.unitPrice)}</td>
+      <td class="num">${money(amount(line))}</td>
     </tr>`).join('')
 
-  const subtotal = input.lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0)
+  const subtotal = input.lines.reduce((sum, line) => sum + amount(line), 0)
   const tax = Math.max(0, Number(input.tax || 0))
   const total = subtotal + tax
   const paid = Math.max(0, Number(input.paidAmount || 0))
@@ -111,13 +118,10 @@ export function buildPurchaseDocumentHtml(
         ${printDocFillerRow(8)}
       </tbody>
     </table>
-    ${printDocNote('កំណត់សម្គាល់ / Note', input.note || '')}
+    ${printDocNote('សម្គាល់ឯកសារ / Document note', input.note || '')}
     <div class="doc-footer">
       <div class="inv-footer-row">
-        <div class="inv-thanks">
-          <p>សូមអរគុណ!</p>
-          <p>Thank you!</p>
-        </div>
+        <div class="inv-thanks"></div>
         <table class="inv-summary">
           ${tax > 0 ? `<tr><td class="label">សរុបរង / Subtotal</td><td class="num">${money(subtotal)}</td></tr>
         <tr><td class="label">ពន្ធ / Tax</td><td class="num">${money(tax)}</td></tr>` : ''}
@@ -181,7 +185,9 @@ export function purchasePrintInputFromRecord(
     user: String(record.user ?? ''),
     lines: items.map(item => ({
       name: String(item.name ?? ''),
-      quantity: Number(item.quantity || 0),
+      quantity: purchaseEnteredQuantity(item.quantity, item.areaM2),
+      billedQuantity: Number(item.quantity || 0),
+      lineTotal: item.total == null ? undefined : Number(item.total),
       unitPrice: Number(item.price ?? item.unitPrice ?? 0),
       height: Number(item.height || 0) || undefined,
       width: Number(item.width || 0) || undefined,

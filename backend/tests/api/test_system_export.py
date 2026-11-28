@@ -91,6 +91,33 @@ async def test_period_export_is_complete_scoped_and_read_only(client, db_session
 
 
 @pytest.mark.asyncio
+async def test_party_history_allows_full_history_without_dates(client, db_session):
+    headers = await admin_headers(client)
+    actor = (await db_session.execute(select(User).where(User.email == "admin@gmail.com"))).scalar_one()
+    suffix = uuid.uuid4().hex[:8]
+    customer = Customer(code=f"ALL-{suffix}", name=f"Full-History-{suffix}")
+    db_session.add(customer)
+    await db_session.flush()
+    sale = Sale(invoice_no=f"ALL-{suffix}-1", customer_id=customer.id,
+                sale_date=datetime(2024, 1, 15, tzinfo=timezone.utc), subtotal=Decimal("5"), grand_total=Decimal("5"),
+                paid_amount=Decimal("5"), debt_amount=0, currency="USD", exchange_rate=Decimal("4100"),
+                payment_status="PAID", cashier_id=actor.id)
+    db_session.add(sale)
+    await db_session.commit()
+    payload = {"scope": "customer", "customer_id": str(customer.id)}
+    response = await client.post("/api/v1/export/system", json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    workbook = load_workbook(io.BytesIO(response.content))
+    assert f"ALL-{suffix}-1" in cells(workbook["Sales"])
+    assert "All dates" in cells(workbook["General Report"]) or "All dates" in " ".join(
+        str(cell.value) for row in workbook["Sales"] for cell in row)
+    # Non-party exports still require a period or explicit dates.
+    for invalid in ({"scope": "sales"}, {"scope": "all"}):
+        denied = await client.post("/api/v1/export/system", json=invalid, headers=headers)
+        assert denied.status_code in (400, 422), denied.text
+
+
+@pytest.mark.asyncio
 async def test_export_validates_period_and_filters(client):
     headers = await admin_headers(client)
     for payload in (

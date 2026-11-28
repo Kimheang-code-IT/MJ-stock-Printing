@@ -92,6 +92,7 @@ export interface ProductHistoryRow {
   /** Movement linkage: 'sale' rows can open their POS invoice detail. */
   referenceType: string
   referenceId: string
+  invoiceAvailable?: boolean
   user: string
   note: string
   kind: StockHistoryKind

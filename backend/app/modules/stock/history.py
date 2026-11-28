@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import NotFoundError, ValidationError
 from app.modules.auth.models import User
 from app.modules.stock.models import StockMovement, StockTransactionItem
-from app.modules.pos.models import SaleItem
+from app.modules.pos.models import Sale, SaleItem
 from app.shared.pagination.params import parse_date_range
 
 # kind -> movement types. Every canonical movement type maps to exactly one
@@ -98,7 +98,8 @@ async def product_history(
     total = (await session.execute(count_stmt)).scalar_one()
 
     rows = await session.execute(
-        select(StockMovement, User.full_name)
+        select(StockMovement, User.full_name,
+               select(Sale.id).where(Sale.id == StockMovement.reference_id).exists().label('invoice_available'))
         .join(User, User.id == StockMovement.created_by, isouter=True)
         .where(*conditions)
         .order_by(StockMovement.created_at.desc(), StockMovement.id.desc())
@@ -107,7 +108,7 @@ async def product_history(
     )
 
     history: list[dict] = []
-    for movement, user_name in rows.all():
+    for movement, user_name, invoice_available in rows.all():
         product = movement.product_ref
         history.append(
             {
@@ -121,6 +122,7 @@ async def product_history(
                 "reference": movement.document_no,
                 "reference_type": movement.reference_type,
                 "reference_id": movement.reference_id,
+                "invoice_available": movement.reference_type == 'sale' and invoice_available,
                 "user": user_name,
                 "note": movement.note,
             }

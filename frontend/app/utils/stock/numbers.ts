@@ -17,7 +17,7 @@ function parseDecimal(value: unknown): { negative: boolean, digits: bigint, scal
   return { negative, digits, scale: fracPart.length }
 }
 
-function scaledToNumber(digits: bigint, scale: number): number {
+function scaledToNumber(digits: bigint, scale: number, maxScale = MAX_SCALE): number {
   // Round half-up (by magnitude) to MAX_SCALE decimals using integer math.
   let sign = 1n
   let value = digits
@@ -25,24 +25,24 @@ function scaledToNumber(digits: bigint, scale: number): number {
     sign = -1n
     value = -value
   }
-  if (scale > MAX_SCALE) {
-    const drop = BigInt(10) ** BigInt(scale - MAX_SCALE)
+  if (scale > maxScale) {
+    const drop = BigInt(10) ** BigInt(scale - maxScale)
     const half = drop / 2n
     value = (value + half) / drop
-    scale = MAX_SCALE
+    scale = maxScale
   }
   const result = Number(value * sign) / 10 ** scale
   return Object.is(result, -0) ? 0 : result
 }
 
 /** Decimal-safe `a × b` — no binary-float drift (e.g. `1.1 × 3` is exactly 3.3). */
-export function multiplyDecimalSafe(a: unknown, b: unknown): number {
+export function multiplyDecimalSafe(a: unknown, b: unknown, precision = MAX_SCALE): number {
   const da = parseDecimal(a)
   const db = parseDecimal(b)
   if (!da || !db) return 0
   const negative = da.negative !== db.negative
   const digits = da.digits * db.digits * (negative ? -1n : 1n)
-  return scaledToNumber(digits, da.scale + db.scale)
+  return scaledToNumber(digits, da.scale + db.scale, precision)
 }
 
 /** Decimal-safe `a ÷ b` — exact while the quotient fits MAX_SCALE decimals. */

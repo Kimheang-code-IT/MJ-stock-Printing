@@ -2,13 +2,11 @@ import { formatMoney, formatNumber, formatDate, formatDateTime } from '~/utils/f
 import { cartTotal, lineAreaM2, lineNet, roundMoney, uomDisplayQuantity, uomDisplayUnitPrice, type PosCartLine } from '~/utils/pos/cart'
 import { escapeHtml, PAPER_STYLES, printHtmlDocument, type PrintPaperSize } from '~/utils/print/html'
 import { buildLetterheadHtml } from '~/utils/print/letterhead'
+import { buildDocumentNotesHtml, DOCUMENT_NOTES } from '~/utils/print/brand'
 import type { SaleReceipt } from '~/repositories/contracts/entities'
 
 /** Approved fixed invoice terms, matching the supplied reference form. */
-export const INVOICE_NOTES = [
-  'ការទូទាត់ត្រូវកំណត់ក្នុងរយៈពេល 10 ថ្ងៃបន្ទាប់ពីថ្ងៃចេញវិក្កយបត្រ។',
-  'សូមពិនិត្យមើលអោយបានត្រឹមត្រូវ មុនធ្វើការកក់ប្រាក់ ឬទូទាត់។',
-] as const
+export const INVOICE_NOTES = DOCUMENT_NOTES
 
 export type SaleInvoicePrintLine = Pick<
   PosCartLine,
@@ -314,7 +312,7 @@ export function buildSaleInvoiceHtml(
   const showKhr = displayCurrency !== 'KHR' && Number.isFinite(exchangeRate) && exchangeRate > 1
   const totalInKhr = input.currency === 'KHR' ? total : total * exchangeRate
 
-  const letterhead = buildLetterheadHtml({ businessName, businessDescription: input.businessDescription, logoUrl: input.logoUrl, businessAddress, businessPhone })
+  const letterhead = buildLetterheadHtml({ businessName, logoUrl: input.logoUrl, businessAddress, businessPhone })
 
   const field = (km: string, en: string, value: string, className = '') => `<div class="inv-field"><span>${km}<small>${en}</small></span><strong class="${className}">${escapeHtml(value)}</strong></div>`
 
@@ -373,7 +371,7 @@ export function buildSaleInvoiceHtml(
     const pageLabel = layout.pages > 1
       ? `<p class="page-number">Page ${pageIndex + 1} / ${layout.pages}</p>`
       : ''
-    const noteHtml = INVOICE_NOTES.map(note => `<p>${escapeHtml(note)}</p>`).join('')
+    const noteHtml = buildDocumentNotesHtml()
     const footer = !isLast ? '' : `
   <div class="doc-footer">
     <div class="inv-footer-row">

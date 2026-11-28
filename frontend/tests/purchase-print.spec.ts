@@ -18,7 +18,7 @@ function sampleInput(overrides: Partial<PurchasePrintInput> = {}): PurchasePrint
     exchangeRate: 4100,
     lines: [
       { name: 'A4 Paper Ream', quantity: 2, unitPrice: 10 },
-      { name: 'Banner (m²)', quantity: 3.5, unitPrice: 5, areaM2: 3.5 },
+      { name: 'Banner (m²)', quantity: 1, unitPrice: 5, areaM2: 3.5 },
     ],
     tax: 0,
     paidAmount: 20,

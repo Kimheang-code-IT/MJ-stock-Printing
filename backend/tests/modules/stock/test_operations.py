@@ -442,31 +442,31 @@ async def test_stock_in_khr_currency_debt_and_out(client):
     assert Decimal(debt["remaining_amount"]) == Decimal("590000.00")
 
 
-async def test_stock_in_sold_by_area_uses_height_times_width(client):
-    """Height × Width (m) becomes the received m² quantity and is persisted."""
+async def test_stock_in_bills_area_times_manual_qty_and_unit_cost(client):
+    """Decimal dimensions × entered pieces drive received stock and cost."""
     headers = await admin_headers(client)
     product = await _make_product(client, headers, sku="SI-AREA", name="Area Widget")
 
     response = await client.post(
         "/api/v1/stock/in",
         json={
-            "paid_amount": "60.00",
-            "items": [{"product_id": product["id"], "quantity": "1", "unit_cost": "10.00", "height": "2", "width": "3"}],
+            "paid_amount": "77.16",
+            "items": [{"product_id": product["id"], "quantity": "2.5", "unit_cost": "10.00", "height": "1.2345", "width": "2.5"}],
         },
         headers=headers,
     )
     assert response.status_code == 201, response.text
     data = response.json()["data"]
     item = data["items"][0]
-    # quantity was overridden by the area: 2 × 3 = 6 m² × $10.00 = $60.00.
-    assert Decimal(item["quantity"]) == Decimal("6.0000")
-    assert Decimal(item["height"]) == Decimal("2.0000")
-    assert Decimal(item["width"]) == Decimal("3.0000")
-    assert Decimal(item["area_m2"]) == Decimal("6.0000")
-    assert Decimal(data["total_amount"]) == Decimal("60.00")
+    assert Decimal(item["quantity"]) == Decimal("7.7158")
+    assert Decimal(item["pieces"]) == Decimal("2.5000")
+    assert Decimal(item["height"]) == Decimal("1.2345")
+    assert Decimal(item["width"]) == Decimal("2.5000")
+    assert Decimal(item["area_m2"]) == Decimal("3.0863")
+    assert Decimal(data["total_amount"]) == Decimal("77.16")
 
     balance = await _balance(client, headers, product["id"])
-    assert balance["quantity"] == Decimal("6.0000")
+    assert balance["quantity"] == Decimal("7.7158")
 
     # Height without width is rejected.
     invalid = await client.post(

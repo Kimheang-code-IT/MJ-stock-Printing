@@ -45,6 +45,25 @@ async def balance_of(client, headers, product_id) -> Decimal:
     return Decimal(response.json()["data"]["quantity"])
 
 
+async def test_area_piece_draft_confirmation_does_not_multiply_twice(client):
+    headers = await admin_headers(client)
+    product = await make_product(client, headers, sku='AREA-DRAFT', name='Area draft')
+    created = await client.post('/api/v1/stock/in/drafts', headers=headers, json={
+        'paid_amount': '120', 'items': [{'product_id': product['id'], 'quantity': '2',
+            'height': '2', 'width': '3', 'unit_cost': '10'}],
+    })
+    assert created.status_code == 201, created.text
+    draft = created.json()['data']
+    assert Decimal(draft['items'][0]['quantity']) == Decimal('12')
+    assert Decimal(draft['items'][0]['pieces']) == Decimal('2')
+    assert await balance_of(client, headers, product['id']) == 0
+    for _ in range(2):
+        confirmed = await client.post(f"/api/v1/stock/in/{draft['id']}/confirm", headers=headers, json={})
+        assert confirmed.status_code == 200, confirmed.text
+        assert Decimal(confirmed.json()['data']['total_amount']) == Decimal('120')
+        assert await balance_of(client, headers, product['id']) == Decimal('12')
+
+
 @pytest.fixture(autouse=True)
 async def _clean_periods(db_session):
     """Accounting periods persist across the shared test DB; clear them around

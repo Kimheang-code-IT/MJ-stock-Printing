@@ -908,8 +908,8 @@ function groupPurchaseReportRows(rows: Record<string, unknown>[]): AppRecord[] {
     doc.lineCount = items.length
     doc.total = q2(Number(doc.total) + Number(line.total))
     doc.remaining = Math.max(Number(doc.remaining), Number(line.remaining))
-    // Document m² = sum of the sold-by-area line areas (0 for count purchases).
-    doc.areaM2 = q4(Number(doc.areaM2) + Number(line.areaM2 || 0))
+    // Document m² includes every purchased piece, matching received stock.
+    doc.areaM2 = q4(Number(doc.areaM2) + (Number(line.areaM2 || 0) > 0 ? Number(line.quantity || 0) : 0))
     if (!doc.supplier && line.supplier) doc.supplier = line.supplier
     if (!doc.paymentMethod && line.paymentMethod) doc.paymentMethod = line.paymentMethod
   }
@@ -1396,6 +1396,7 @@ function adaptProductHistoryOut(row: Record<string, unknown>, kind: StockHistory
     reference: String(row.reference ?? row.document_no ?? ''),
     referenceType: String(row.reference_type ?? row.referenceType ?? ''),
     referenceId: String(row.reference_id ?? row.referenceId ?? ''),
+    invoiceAvailable: row.invoice_available == null ? true : Boolean(row.invoice_available),
     user: String(row.user ?? row.created_by_name ?? ''),
     note: String(row.note ?? ''),
     kind: (row.kind as StockHistoryKind) ?? kind,

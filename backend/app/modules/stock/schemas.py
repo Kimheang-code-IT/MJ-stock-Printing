@@ -124,10 +124,9 @@ class StockInItem(BaseModel):
     description: str | None = Field(
         default=None, max_length=255, validation_alias=AliasChoices("description")
     )
-    # Sold-by-area purchase line: when both are given the received quantity
-    # becomes height x width (m²), mirroring the POS sale line.
-    height: Decimal | None = Field(default=None, gt=0)
-    width: Decimal | None = Field(default=None, gt=0)
+    # Manual Qty counts pieces; stock/billing receives height × width × Qty.
+    height: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
+    width: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
 
     @model_validator(mode="after")
     def _service_shape(self) -> "StockInItem":
@@ -356,6 +355,7 @@ class OperationItemOut(BaseModel):
     height: Decimal | None = None
     width: Decimal | None = None
     area_m2: Decimal | None = None
+    pieces: Decimal | None = None
     system_quantity: Decimal | None
     actual_quantity: Decimal | None
     reason: str | None
