@@ -6,7 +6,7 @@ scripts. The application code stays in `../backend` and `../frontend`; the
 Compose files build from those folders.
 
 - `docker-compose.yml` — the **single** stack (exactly four containers: `mj-stock-management-db`, `mj-stock-management-redis`, `mj-stock-management-api`, `mj-stock-management-frontend`). No MinIO, no RabbitMQ, no Celery workers, no standalone Telegram bot container.
-- `.env.example` — template; `First Time Setup.bat` creates the real `.env` from it.
+- `.env.example` — development template. `.env.local.example` — local-only production template; `First Time Setup.bat` / `init-env.ps1` create the real `.env` from it with strong random secrets.
 - `Start MJ.bat` / `Stop MJ.bat` — one-click daily use.
 - `First Time Setup.bat` — first run (creates `.env`, builds, starts).
 - `scripts/` — PowerShell helpers (see the bottom of this file).
@@ -157,6 +157,8 @@ apply automatically and existing data is preserved.
 | "Docker is not available yet" | Start **Docker Desktop** and enable *Start Docker Desktop when you sign in*. |
 | Port 80 already in use | set `FRONTEND_PORT=8080` in `.env`, then restart. |
 | Login fails after setup | the first administrator is created on the app's **Setup** page; no credentials are seeded. |
+| API container restarts / is **unhealthy** after a fresh clone | `infrastructure\.env` is missing, so Compose fell back to development secrets and the API refused to boot in production. Run **`First Time Setup.bat`** (or `.\scripts\init-env.ps1`), then `docker compose down -v` (safe on a fresh install) and `docker compose up -d --build`. |
+| `bind source path does not exist` | The host `data\uploads` / `data\backups` folders are missing. They are tracked by `.gitkeep`; run `git pull`, or create them with `New-Item -ItemType Directory -Force ..\data\uploads, ..\data\backups`. |
 | Need logs | `docker compose logs -f mj-stock-management-frontend mj-stock-management-api` (run from this folder). |
 | Wrong timezone/alerts | check `SCHEDULER_ENABLED` / `DAILY_SUMMARY_SCAN_HOUR` in the API settings. |
 

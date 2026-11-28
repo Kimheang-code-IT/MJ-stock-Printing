@@ -48,9 +48,15 @@ Thumbs.db
 !.vscode/extensions.json
 !.vscode/settings.json
 
-# Docker / data volumes (never commit)
-data/
-backups/
+# Docker / data volumes (never commit their contents)
+data/*
+!data/uploads/
+!data/backups/
+data/uploads/*
+data/backups/*
+!data/uploads/.gitkeep
+!data/backups/.gitkeep
+/backups/
 *.sql.gz
 
 # One-off local repair helpers

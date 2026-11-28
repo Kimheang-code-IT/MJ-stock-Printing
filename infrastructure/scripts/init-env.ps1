@@ -29,10 +29,15 @@ $ErrorActionPreference = "Stop"
 
 $infraDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $template = Join-Path $infraDir ".env.local.example"
+if (-not (Test-Path $template)) {
+  # Older checkouts only ship the development example; still generate a
+  # production-safe `.env` from it (the safety values are forced below).
+  $template = Join-Path $infraDir ".env.example"
+}
 $envPath = Join-Path $infraDir ".env"
 
 if (-not (Test-Path $template)) {
-  Write-Error "Missing template: $template"
+  Write-Error "Missing template: $template (expected .env.local.example or .env.example)"
 }
 
 if ((Test-Path $envPath) -and -not $Force) {
@@ -61,6 +66,19 @@ $content = [regex]::Replace($content, "(?m)^TELEGRAM_BOT_CLIENT_SECRET=.*$", "TE
 $content = [regex]::Replace($content, "(?m)^TELEGRAM_BOT_TOKEN=.*$", "TELEGRAM_BOT_TOKEN=$TelegramBotToken")
 $content = [regex]::Replace($content, "(?m)^SEED_ADMIN_EMAIL=.*$", "SEED_ADMIN_EMAIL=$AdminEmail")
 $content = [regex]::Replace($content, "(?m)^SEED_ADMIN_PASSWORD=.*$", "SEED_ADMIN_PASSWORD=$seedPassword")
+
+# The generated `.env` must satisfy assert_safe_for_production(): force the
+# production-safe values even when a development template was used.
+function Set-EnvValue([string]$Text, [string]$Key, [string]$Value) {
+  if ($Text -match "(?m)^$Key=.*$") {
+    return [regex]::Replace($Text, "(?m)^$Key=.*$", "$Key=$Value")
+  }
+  return $Text.TrimEnd() + "`n$Key=$Value`n"
+}
+
+$content = Set-EnvValue $content "ENVIRONMENT" "production"
+$content = Set-EnvValue $content "DEBUG" "false"
+$content = Set-EnvValue $content "CORS_ALLOW_PRIVATE_NETWORKS" "false"
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($envPath, $content, $utf8NoBom)
