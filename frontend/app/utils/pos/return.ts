@@ -45,9 +45,16 @@ export function saleEditCartLines(
     // the billed total recomputes as area × pieces.
     const area = Number(item.areaM2 || 0) > 0 ? Number(item.areaM2) : null
     const pieces = area != null ? Math.max(1, roundQty(baseQuantity / area)) : undefined
+    // Recover the TEMPORARY invoice extra text: the stored snapshot name is
+    // `product name + extra text`; show the extra part in the note input so
+    // re-saving the edit appends it exactly once.
+    const productName = product ? String(product.name || '') : ''
+    const note = productName && String(item.name || '').startsWith(productName)
+      ? String(item.name).slice(productName.length).trim()
+      : ''
     return {
       productId: item.productId,
-      name: item.name,
+      name: productName || String(item.name || ''),
       imageUrl: product ? productImageUrl(product) : null,
       // The edit reverses the original line back into stock first, so at least
       // the originally sold quantity is always available to keep.
@@ -66,6 +73,7 @@ export function saleEditCartLines(
       uomSymbol: selected?.symbol,
       uomFactor: factor,
       availableUoms: options,
+      ...(note ? { note } : {}),
     }
   })
 }

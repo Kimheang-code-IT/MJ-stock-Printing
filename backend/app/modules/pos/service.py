@@ -81,6 +81,20 @@ def _service_item_row(sale_id, item) -> SaleItem:
     )
 
 
+def _product_display_name(product, item) -> str:
+    """Sale item name snapshot = the product's real name, optionally followed
+    by the client's TEMPORARY extra text (description). The extra text lives on
+    this sale item only — the product master record is never modified.
+    The snapshot column is 200 chars; extra text beyond the product name is
+    truncated (the product name itself always stays whole)."""
+    extra = (item.description or "").strip()
+    name = str(product.name or "").strip()
+    if not extra:
+        return name
+    room = 200 - len(name) - 1
+    return f"{name} {extra[:max(room, 0)]}".strip() if room > 0 else name
+
+
 def sale_to_out(
     sale: Sale,
     customer_name: str | None = None,
@@ -246,7 +260,7 @@ class POSService:
             provisional = SaleItem(
                 sale_id=sale.id,
                 product_id=product.id,
-                product_name=product.name,
+                product_name=_product_display_name(product, item),
                 sku=product.sku,
                 height=height,
                 width=width,
@@ -583,7 +597,7 @@ class POSService:
             provisional = SaleItem(
                 sale_id=sale.id,
                 product_id=product.id,
-                product_name=product.name,
+                product_name=_product_display_name(product, item),
                 sku=product.sku,
                 height=height,
                 width=width,

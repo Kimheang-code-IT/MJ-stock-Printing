@@ -77,6 +77,11 @@ class SaleItemRequest(BaseModel):
                 raise ValueError("Service lines cannot have dimensions")
             if self.uom_code is not None or self.uom_factor is not None:
                 raise ValueError("Service lines cannot have a UOM")
+        else:
+            # PRODUCT line: description is the optional TEMPORARY invoice extra
+            # text; whitespace-only means no extra text.
+            if self.description is not None:
+                self.description = self.description.strip() or None
         return self
 
 

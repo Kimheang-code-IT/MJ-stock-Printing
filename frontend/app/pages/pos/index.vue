@@ -466,6 +466,7 @@ function saleItemPayload(line: PosCartLine) {
   if (lineAreaM2(line) != null) {
     return {
       ...base,
+      ...(line.note?.trim() ? { description: line.note.trim() } : {}),
       quantity: line.quantity,
       height: line.height,
       width: line.width,
@@ -478,21 +479,30 @@ function saleItemPayload(line: PosCartLine) {
   return {
     ...base,
     ...uom,
+    ...(line.note?.trim() ? { description: line.note.trim() } : {}),
     quantity: baseQuantity,
     unitPrice: effectivePrice,
   }
 }
 
-function changeQty(productId: string, delta: number) {
+/** Typed quantity input from the cart field — clamped to [1, stock max]. */
+function setQty(productId: string, value: number) {
   const line = cart.value.find(item => item.productId === productId)
   if (!line) return
-  // Area lines step pieces; the billed m² = area × pieces follows.
   const max = lineAreaM2(line) != null && line.pieces != null
     ? lineMaxPieces(line)
     : lineMaxQuantity(line)
-  const next = Math.max(1, Math.min(max, line.quantity + delta))
+  const next = Math.max(1, Math.min(max, Math.round(Number(value) || 1)))
   line.quantity = next
   if (line.pieces != null) line.pieces = next
+}
+
+/** TEMPORARY invoice-only extra text for a product line: stored on the cart
+ *  line; the backend appends it to the sale item's product-name snapshot. */
+function updateNote(productId: string, value: string) {
+  const line = cart.value.find(item => item.productId === productId)
+  if (!line || line.isService) return
+  line.note = value
 }
 
 /** Sold-by-area line: when both H and W (metres) are set, the billed m² is
@@ -1080,9 +1090,10 @@ async function completeSale() {
         :sale-currency="saleCurrency"
         :disabled="!canOperate"
         :return-mode="returnMode"
-        @change-qty="changeQty"
+        @set-qty="setQty"
         @add-service="addServiceLine"
         @update-description="updateServiceDescription"
+        @update-note="updateNote"
         @update-dimensions="updateDimensions"
         @update-price="updatePrice"
         @update-sale-currency="onSaleCurrencyRequested"

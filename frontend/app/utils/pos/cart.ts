@@ -44,6 +44,9 @@ export type PosCartLine = {
   uomFactor?: number
   /** Every selectable UOM for this product (base + alternatives). */
   availableUoms?: PosLineUom[]
+  /** TEMPORARY extra text for THIS invoice only: appended to the product name
+   *  on the sale item snapshot; the real product name is never updated. */
+  note?: string
 }
 
 /**

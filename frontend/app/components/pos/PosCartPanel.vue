@@ -18,9 +18,10 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  changeQty: [productId: string, delta: number]
+  setQty: [productId: string, value: number]
   addService: []
   updateDescription: [productId: string, value: string]
+  updateNote: [productId: string, value: string]
   updateDimensions: [productId: string, height: number | undefined, width: number | undefined]
   updatePrice: [productId: string, unitPrice: number]
   updateSaleCurrency: [value: 'USD' | 'KHR']
@@ -63,6 +64,21 @@ function onDimensionInput(line: PosCartLine, field: 'height' | 'width', value: u
 function onPriceInput(line: PosCartLine, value: unknown) {
   const amount = Number(value ?? 0)
   emit('updatePrice', line.productId, Number.isFinite(amount) ? Math.max(0, amount) : 0)
+}
+
+/** Typed quantity input: clamped to [1, lineMax] so typing can never exceed
+ *  the available stock. */
+function onQtyInput(line: PosCartLine, value: unknown) {
+  const parsed = Number(value)
+  const max = lineMax(line)
+  if (Number.isFinite(parsed)) emit('setQty', line.productId, Math.max(1, Math.min(max, Math.round(parsed))))
+  else emit('setQty', line.productId, line.quantity)
+}
+
+/** TEMPORARY per-invoice extra text: stored on the cart line only; the
+ *  backend appends it to the sale item's product-name snapshot. */
+function onNoteInput(line: PosCartLine, value: unknown) {
+  emit('updateNote', line.productId, String(value ?? ''))
 }
 </script>
 
@@ -124,7 +140,7 @@ function onPriceInput(line: PosCartLine, value: unknown) {
         <span class="w-40 shrink-0 text-center">{{ t('app.pos.height') }} / {{ t('app.pos.width') }}</span>
         <span v-if="!returnMode" class="w-14 shrink-0 text-center">{{ t('app.pos.areaM2') }}</span>
         <span class="w-32 shrink-0 text-right">{{ t('app.pos.unitPrice') }}</span>
-        <span class="w-28 shrink-0 text-center">{{ t('app.pos.qty') }}</span>
+        <span class="w-24 shrink-0 text-center">{{ t('app.pos.qty') }}</span>
         <span class="w-28 shrink-0 text-right">{{ t('app.pos.amount') }}</span>
         <span class="w-7 shrink-0" />
       </div>
@@ -166,27 +182,41 @@ function onPriceInput(line: PosCartLine, value: unknown) {
           :disabled="disabled || returnMode"
           @update:model-value="value => emit('updateDescription', line.productId, String(value))"
         />
-        <p v-else class="min-w-0 flex-1 truncate text-sm font-medium">
-          {{ line.name }}
-          <!-- Dynamic UOM select: sell in ANY of the product's units (base +
-               conversions) straight from the cart line. -->
-          <USelect
-            v-if="!returnMode && !disabled && lineArea(line) == null && (line.availableUoms?.length || 0) > 1"
-            :model-value="line.uomId || line.availableUoms?.[0]?.uomId"
-            :items="(line.availableUoms || []).map(uom => ({
-              label: uom.symbol ? `${uom.code} (${uom.symbol})` : uom.code,
-              value: uom.uomId,
-            }))"
+        <div v-else class="min-w-0 flex-1">
+          <p class="flex min-w-0 items-center text-sm font-medium">
+            <span class="truncate">{{ line.name }}</span>
+            <!-- Dynamic UOM select: sell in ANY of the product's units (base +
+                 conversions) straight from the cart line. -->
+            <USelect
+              v-if="!returnMode && !disabled && lineArea(line) == null && (line.availableUoms?.length || 0) > 1"
+              :model-value="line.uomId || line.availableUoms?.[0]?.uomId"
+              :items="(line.availableUoms || []).map(uom => ({
+                label: uom.symbol ? `${uom.code} (${uom.symbol})` : uom.code,
+                value: uom.uomId,
+              }))"
+              size="xs"
+              class="ms-1 w-32 shrink-0"
+              :aria-label="t('app.pos.changeUom')"
+              @update:model-value="value => emit('selectUom', line.productId, String(value))"
+            />
+            <span
+              v-else-if="line.uomCode"
+              class="ms-1 shrink-0 rounded-sm bg-elevated px-1 py-0.5 text-[10px] font-medium text-muted"
+            >{{ line.uomSymbol || line.uomCode }}</span>
+          </p>
+          <!-- TEMPORARY invoice-only extra text: saved on THIS sale item only
+               (appended to the printed name); the real product name never changes. -->
+          <UInput
+            v-if="!returnMode"
+            :model-value="line.note || ''"
             size="xs"
-            class="ms-1 w-32 align-middle"
-            :aria-label="t('app.pos.changeUom')"
-            @update:model-value="value => emit('selectUom', line.productId, String(value))"
+            class="mt-1 max-w-72"
+            :placeholder="t('app.pos.invoiceExtraText')"
+            :aria-label="t('app.pos.invoiceExtraText')"
+            :disabled="disabled"
+            @update:model-value="onNoteInput(line, $event)"
           />
-          <span
-            v-else-if="line.uomCode"
-            class="ms-1 rounded-sm bg-elevated px-1 py-0.5 align-middle text-[10px] font-medium text-muted"
-          >{{ line.uomSymbol || line.uomCode }}</span>
-        </p>
+        </div>
 
         <!-- Sold-by-area: Height × Width (metres) → billed m². Services have none. -->
         <div v-if="!line.isService" class="flex w-40 shrink-0 items-center justify-center gap-1">
@@ -235,8 +265,8 @@ function onPriceInput(line: PosCartLine, value: unknown) {
 
         <!-- Quantity: NEW area lines step PIECES (billed m² = m² × pieces);
              return/edit area lines show the billed m² read-only; services are
-             1 unit; other lines use the stepper. -->
-        <div class="flex w-28 shrink-0 items-center justify-center">
+             1 unit; other lines use a typeable quantity field. -->
+        <div class="flex w-24 shrink-0 items-center justify-center">
           <template v-if="line.isService && !returnMode">
             <span class="text-sm font-medium tabular-nums">1</span>
           </template>
@@ -244,24 +274,21 @@ function onPriceInput(line: PosCartLine, value: unknown) {
             <span class="text-sm font-medium tabular-nums">{{ line.quantity }}</span>
           </template>
           <template v-else>
-            <UButton
+            <!-- Typeable quantity field (same [1, stock] clamp as before;
+                 native spinner arrows hidden). -->
+            <UInput
+              :model-value="line.quantity"
+              type="number"
+              :min="1"
+              :max="lineMax(line)"
+              step="1"
+              inputmode="numeric"
               size="sm"
-              color="primary"
-              variant="solid"
-              icon="i-lucide-minus"
-              square
-              :disabled="disabled || line.quantity <= 1"
-              @click="emit('changeQty', line.productId, -1)"
-            />
-            <span class="min-w-7 text-center text-sm font-medium tabular-nums">{{ line.quantity }}</span>
-            <UButton
-              size="sm"
-              color="primary"
-              variant="solid"
-              icon="i-lucide-plus"
-              square
-              :disabled="disabled || line.quantity >= lineMax(line)"
-              @click="emit('changeQty', line.productId, 1)"
+              class="w-20"
+              :ui="{ base: '[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none' }"
+              :disabled="disabled"
+              :aria-label="t('app.pos.qty')"
+              @update:model-value="onQtyInput(line, $event)"
             />
           </template>
         </div>

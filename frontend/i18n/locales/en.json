@@ -693,6 +693,7 @@
       "serviceDescription": "Service description",
       "serviceDescriptionRequired": "Enter a description for the service line",
       "serviceAmountRequired": "Enter an amount for the service line",
+      "invoiceExtraText": "Extra text (this invoice only)",
       "emptyCart": "Scan or add products to start a sale.",
       "next": "Next",
       "backToCart": "Back to cart",

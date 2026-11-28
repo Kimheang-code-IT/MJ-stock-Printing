@@ -41,7 +41,9 @@ export interface EntityRepository {
 export interface PosSaleItemInput {
   /** Product line id — omitted for a manual SERVICE line. */
   productId?: string | null
-  /** Manual SERVICE line: free-text description (no product, no stock). */
+  /** Manual SERVICE line: free-text description (no product, no stock).
+   *  PRODUCT line: optional TEMPORARY extra text appended to the invoice
+   *  item name snapshot — the real product name is never updated. */
   description?: string
   quantity: number
   /** Selected sale UOM snapshot for the invoice (code + base units per 1 unit). */

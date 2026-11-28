@@ -1067,6 +1067,8 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
       return {
         product_id: item.productId,
         quantity: item.quantity,
+        // TEMPORARY invoice-only extra text; appended to the item name snapshot.
+        ...(item.description ? { description: item.description } : {}),
         ...(item.uomCode ? { uom_code: item.uomCode, ...(item.uomFactor != null ? { uom_factor: item.uomFactor } : {}) } : {}),
         ...(item.height != null ? { height: item.height } : {}),
         ...(item.width != null ? { width: item.width } : {}),
