@@ -1,5 +1,6 @@
 import type { AppRecord } from '~/config/admin-seed'
 import type { SaleDetail } from '~/repositories/contracts/entities'
+import { roundQty } from '~/utils/stock/numbers'
 import {
   productImageUrl,
   productUomOptions,
@@ -39,6 +40,11 @@ export function saleEditCartLines(
     const options = product ? productUomOptions(product as unknown as Record<string, unknown>) : []
     const selected = options.find(uom => uom.code === String(item.uomCode || '')) || null
     const factor = selected?.factorToBase ?? item.uomFactor
+    // Sold-by-area lines: stored quantity is the billed m² (per-piece area ×
+    // pieces). Derive the piece count so the cart shows editable pieces and
+    // the billed total recomputes as area × pieces.
+    const area = Number(item.areaM2 || 0) > 0 ? Number(item.areaM2) : null
+    const pieces = area != null ? Math.max(1, roundQty(baseQuantity / area)) : undefined
     return {
       productId: item.productId,
       name: item.name,
@@ -52,7 +58,8 @@ export function saleEditCartLines(
       height: item.height,
       width: item.width,
       areaM2: item.areaM2,
-      quantity: uomDisplayQuantity(baseQuantity, factor),
+      pieces,
+      quantity: pieces ?? uomDisplayQuantity(baseQuantity, factor),
       saleItemId: item.id,
       uomId: selected?.uomId,
       uomCode: selected?.code ?? item.uomCode,

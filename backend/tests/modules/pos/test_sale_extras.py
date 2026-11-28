@@ -76,6 +76,53 @@ async def test_sold_by_area_line_uses_height_times_width_as_quantity(client):
 
 
 @pytest.mark.asyncio
+async def test_sold_by_area_line_multiplies_pieces(client):
+    """QTY multiplies the per-piece m²: 2 pieces of 2×3 m = 12 billed m²."""
+    headers = await admin_headers(client)
+    tag = uuid.uuid4().hex[:6]
+    product = await make_stocked_product(client, headers, sku=f"POSA-{tag}", name=f"POSA Piece {tag}", qty="20")
+
+    response = await client.post(
+        "/api/v1/pos/sales",
+        json={
+            "payment_method": "CASH",
+            "amount_received": "200.00",
+            "items": [{"product_id": product["id"], "quantity": "2", "height": "2", "width": "3"}],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    sale = response.json()["data"]
+    item = sale["items"][0]
+    # Billed m² = per-piece area × pieces: 2 × 3 × 2 = 12 m² × $10.00 = $120.00.
+    assert Decimal(item["quantity"]) == Decimal("12.0000")
+    assert Decimal(item["area_m2"]) == Decimal("6.0000")
+    assert Decimal(sale["grand_total"]) == Decimal("120.00")
+
+
+@pytest.mark.asyncio
+async def test_zero_unit_price_is_accepted(client):
+    """A 0 price is a valid free line — including on a credit (customer debt) sale."""
+    headers = await admin_headers(client)
+    tag = uuid.uuid4().hex[:6]
+    product = await make_stocked_product(client, headers, sku=f"POSZ-{tag}", name=f"POSZ Free {tag}")
+
+    response = await client.post(
+        "/api/v1/pos/sales",
+        json={
+            "payment_method": "CUSTOMER_DEBT",
+            "items": [{"product_id": product["id"], "quantity": "2", "unit_price": "0"}],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    sale = response.json()["data"]
+    assert Decimal(sale["grand_total"]) == Decimal("0.00")
+    assert sale["payment_status"] == "PAID"
+    assert Decimal(sale["items"][0]["unit_price"]) == Decimal("0.00")
+
+
+@pytest.mark.asyncio
 async def test_default_unit_price_is_product_selling_price(client):
     headers = await admin_headers(client)
     tag = uuid.uuid4().hex[:6]

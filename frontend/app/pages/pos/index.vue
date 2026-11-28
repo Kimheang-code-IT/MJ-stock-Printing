@@ -14,6 +14,7 @@ import {
   createServiceLine,
   lineAreaM2,
   lineBaseQuantity,
+  lineMaxPieces,
   lineMaxQuantity,
   productImageUrl,
   productUomOptions,
@@ -377,6 +378,8 @@ function addProduct(row: Record<string, unknown>) {
     availableStock: stock,
     unitPrice: roundMoney(price),
     quantity: 1,
+    // Sold-by-area lines bill areaM2 × pieces (QTY = pieces, editable).
+    pieces: 1,
     uomId: selected?.uomId,
     uomCode: selected?.code,
     uomSymbol: selected?.symbol,
@@ -398,7 +401,8 @@ function updateServiceDescription(productId: string, value: string) {
   line.name = value
 }
 
-/** Every service line needs a description and a positive amount. */
+/** Every service line needs a description and a non-negative amount
+ *  (zero is a valid free line). */
 function serviceLinesValid(): boolean {
   for (const line of cart.value) {
     if (!line.isService) continue
@@ -406,7 +410,7 @@ function serviceLinesValid(): boolean {
       toast.add({ title: t('app.pos.serviceDescriptionRequired'), color: 'warning' })
       return false
     }
-    if (!(Number(line.unitPrice) > 0)) {
+    if (!Number.isFinite(Number(line.unitPrice)) || Number(line.unitPrice) < 0) {
       toast.add({ title: t('app.pos.serviceAmountRequired'), color: 'warning' })
       return false
     }
@@ -481,11 +485,17 @@ function saleItemPayload(line: PosCartLine) {
 function changeQty(productId: string, delta: number) {
   const line = cart.value.find(item => item.productId === productId)
   if (!line) return
-  const next = Math.max(1, Math.min(lineMaxQuantity(line), line.quantity + delta))
+  // Area lines step pieces; the billed m² = area × pieces follows.
+  const max = lineAreaM2(line) != null && line.pieces != null
+    ? lineMaxPieces(line)
+    : lineMaxQuantity(line)
+  const next = Math.max(1, Math.min(max, line.quantity + delta))
   line.quantity = next
+  if (line.pieces != null) line.pieces = next
 }
 
-/** Sold-by-area line: when both H and W (metres) are set, quantity = m². */
+/** Sold-by-area line: when both H and W (metres) are set, the billed m² is
+ *  area × pieces; QTY stays the manually editable piece count. */
 function updateDimensions(productId: string, height?: number, width?: number) {
   const line = cart.value.find(item => item.productId === productId)
   if (!line || line.isService) return
@@ -493,8 +503,19 @@ function updateDimensions(productId: string, height?: number, width?: number) {
   line.width = width
   const area = lineAreaM2(line)
   line.areaM2 = area ?? undefined
-  // Area lines bill by m²; a cleared pair returns to a plain 1-unit count.
-  line.quantity = area ?? 1
+  if (area == null) {
+    // A cleared pair returns the line to a plain 1-unit count.
+    line.pieces = undefined
+    line.quantity = 1
+    return
+  }
+  // New-sale lines keep an editable piece count (billed m² derives from it).
+  // Return/edit lines store the billed m² in quantity — derive their pieces
+  // once so a dimension edit recomputes the same billed total.
+  if (line.pieces == null) {
+    line.pieces = area > 0 ? Math.max(1, Math.round(Number(line.quantity || 0) / area)) : 1
+  }
+  line.quantity = line.pieces
 }
 
 function updatePrice(productId: string, unitPrice: number) {

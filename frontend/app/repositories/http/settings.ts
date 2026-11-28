@@ -2,6 +2,7 @@ import type { AppConfigRepository, AppInfoRepository, BackupRunResult, ClearTran
 import type { ApiResponse } from '~/types/mj/common'
 import type { AppConfig, AppInfo, ConnectionStatus } from '~/types/mj/settings'
 import { ApiEndpoints } from '~/utils/constants/api-endpoints'
+import { createClientId } from '~/utils/client-id'
 import { applyAdminSettingsGroups, toAdminSettingsValues } from './admin-settings'
 import { unwrapApiData } from './response'
 
@@ -56,10 +57,14 @@ export function createHttpAppConfigRepository(): AppConfigRepository {
       return model
     },
     resetAllData: async () => unwrapApiData(
-      await api.post<ResetAllDataResult | ApiResponse<ResetAllDataResult>>(ApiEndpoints.RESET_ALL_DATA, {}),
+      await api.post<ResetAllDataResult | ApiResponse<ResetAllDataResult>>(ApiEndpoints.RESET_ALL_DATA, {
+        confirmation: 'RESET_BUSINESS_DATA', request_id: createClientId('maintenance'),
+      }),
     ),
     clearTransactions: async () => unwrapApiData(
-      await api.post<ClearTransactionsResult | ApiResponse<ClearTransactionsResult>>(ApiEndpoints.CLEAR_TRANSACTIONS, {}),
+      await api.post<ClearTransactionsResult | ApiResponse<ClearTransactionsResult>>(ApiEndpoints.CLEAR_TRANSACTIONS, {
+        confirmation: 'CLEAR_TRANSACTIONS', request_id: createClientId('maintenance'),
+      }),
     ),
     runBackupNow: async () => unwrapApiData(
       await api.post<BackupRunResult | ApiResponse<BackupRunResult>>(ApiEndpoints.BACKUP_RUN, {}),

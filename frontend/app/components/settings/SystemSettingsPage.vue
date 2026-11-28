@@ -156,6 +156,7 @@ async function testTelegram() {
 }
 
 async function resetAllData() {
+  if (resettingData.value || clearingTransactions.value) return
   const ok = await confirm({
     kind: 'generic',
     titleKey: 'core.settings.resetDataConfirmTitle',
@@ -167,9 +168,10 @@ async function resetAllData() {
 
   resettingData.value = true
   try {
-    await appConfig.resetAllData()
+    const result = await appConfig.resetAllData()
     toast.add({ title: t('core.settings.resetDataSuccess'), color: 'success' })
-    await auth.logout()
+    if (result.requiresReauth) await auth.logout()
+    else await load()
   }
   catch (error: unknown) {
     toast.add({ title: errorMessage(error, t('core.settings.resetDataFailed')), color: 'error' })
@@ -181,6 +183,7 @@ async function resetAllData() {
 
 /** Delete sales, purchases and finance records (inventory + master data kept). */
 async function clearTransactions() {
+  if (resettingData.value || clearingTransactions.value) return
   const ok = await confirm({
     kind: 'generic',
     titleKey: 'core.settings.clearTransactionsConfirmTitle',
@@ -231,14 +234,14 @@ const dangerItems = computed<DropdownMenuItem[][]>(() => {
       label: t('core.settings.resetDataAction'),
       icon: 'i-lucide-database-zap',
       color: 'error',
-      disabled: resettingData.value,
+      disabled: resettingData.value || clearingTransactions.value,
       onSelect: () => { void resetAllData() },
     },
     {
       label: t('core.settings.clearTransactionsAction'),
       icon: 'i-lucide-trash-2',
       color: 'error',
-      disabled: clearingTransactions.value,
+      disabled: resettingData.value || clearingTransactions.value,
       onSelect: () => { void clearTransactions() },
     },
   ]]

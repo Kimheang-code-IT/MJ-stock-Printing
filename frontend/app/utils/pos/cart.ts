@@ -28,8 +28,12 @@ export type PosCartLine = {
   /** Sold-by-area dimensions in metres (optional, set together). */
   height?: number
   width?: number
-  /** Derived area in m² (height × width) when the dimensions are set. */
+  /** Derived area in m² per piece (height × width) when the dimensions are set. */
   areaM2?: number
+  /** Manual piece count for NEW sold-by-area lines: billed m² = areaM2 ×
+   *  pieces. Absent on return/edit lines, where quantity is already the
+   *  billed m² total. */
+  pieces?: number
   /** POS return mode: the original sale-item id this line returns. */
   saleItemId?: string
   /** Selected sale UOM (defaults to the product's base UOM). */
@@ -85,6 +89,24 @@ export function lineAreaM2(line: Pick<PosCartLine, 'height' | 'width'>): number 
 export function lineBaseQuantity(line: Pick<PosCartLine, 'quantity' | 'uomFactor'>): number {
   const factor = Number(line.uomFactor || 1)
   return roundQty(Number(line.quantity || 0) * (factor > 0 ? factor : 1))
+}
+
+/**
+ * Billed m² of a sold-by-area line: per-piece area × manual piece count.
+ * Lines without a piece count (return/edit mode) already store the billed
+ * total in `quantity`; plain count lines bill their quantity unchanged.
+ */
+export function lineBilledQuantity(line: PosCartLine): number {
+  const area = lineAreaM2(line)
+  if (area == null || line.pieces == null) return Number(line.quantity || 0)
+  return roundQty(area * Number(line.pieces || 0))
+}
+
+/** Highest piece count allowed by the line's remaining base stock (area lines). */
+export function lineMaxPieces(line: PosCartLine): number {
+  const area = lineAreaM2(line)
+  if (area == null || !(area > 0)) return lineMaxQuantity(line)
+  return Math.max(0, Math.floor((Number(line.availableStock || 0) + 1e-9) / area))
 }
 
 /** Highest entered quantity allowed by the line's remaining base stock. */
@@ -153,7 +175,7 @@ export function productUomOptions(row: Record<string, unknown>): PosLineUom[] {
 }
 
 export function lineGross(line: PosCartLine): number {
-  return roundMoney(line.unitPrice * line.quantity)
+  return roundMoney(line.unitPrice * lineBilledQuantity(line))
 }
 
 export function lineNet(line: PosCartLine): number {

@@ -230,7 +230,8 @@ class POSService:
                 )
             if height is not None and width is not None:
                 area_m2 = _q4(Decimal(height) * Decimal(width))
-                quantity = area_m2
+                # Billed m² = per-piece area × piece count (QTY).
+                quantity = _q4(area_m2 * quantity)
                 if quantity <= 0:
                     raise ValidationError("Line area must be greater than zero", field_errors={"items": "Invalid area"})
 
@@ -566,7 +567,8 @@ class POSService:
                 )
             if height is not None and width is not None:
                 area_m2 = _q4(Decimal(height) * Decimal(width))
-                quantity = area_m2
+                # Billed m² = per-piece area × piece count (QTY).
+                quantity = _q4(area_m2 * quantity)
                 if quantity <= 0:
                     raise ValidationError("Line area must be greater than zero", field_errors={"items": "Invalid area"})
 

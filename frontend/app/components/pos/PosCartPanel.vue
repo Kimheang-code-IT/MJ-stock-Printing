@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatMoney } from '~/composables/module/useModule'
 import type { PosCartLine } from '~/utils/pos/cart'
-import { cartSubtotal, lineAreaM2, lineMaxQuantity, lineNet } from '~/utils/pos/cart'
+import { cartSubtotal, lineAreaM2, lineMaxPieces, lineMaxQuantity, lineNet } from '~/utils/pos/cart'
 
 const props = withDefaults(defineProps<{
   cart: PosCartLine[]
@@ -45,6 +45,11 @@ const subtotal = computed(() => cartSubtotal(props.cart))
 /** Area in m² shown for a line, or null for a plain count line. */
 function lineArea(line: PosCartLine): number | null {
   return line.areaM2 ?? lineAreaM2(line)
+}
+
+/** Stepper ceiling: piece count for area lines, base-quantity cap otherwise. */
+function lineMax(line: PosCartLine): number {
+  return line.areaM2 != null && line.pieces != null ? lineMaxPieces(line) : lineMaxQuantity(line)
 }
 
 function onDimensionInput(line: PosCartLine, field: 'height' | 'width', value: unknown) {
@@ -226,13 +231,14 @@ function onPriceInput(line: PosCartLine, value: unknown) {
           @update:model-value="onPriceInput(line, $event)"
         />
 
-        <!-- Quantity: area lines are derived from H × W; services are 1 unit;
-             other lines use the stepper. -->
+        <!-- Quantity: NEW area lines step PIECES (billed m² = m² × pieces);
+             return/edit area lines show the billed m² read-only; services are
+             1 unit; other lines use the stepper. -->
         <div class="flex w-28 shrink-0 items-center justify-center">
           <template v-if="line.isService && !returnMode">
             <span class="text-sm font-medium tabular-nums">1</span>
           </template>
-          <template v-else-if="lineArea(line) != null">
+          <template v-else-if="lineArea(line) != null && line.pieces == null">
             <span class="text-sm font-medium tabular-nums">{{ line.quantity }}</span>
           </template>
           <template v-else>
@@ -252,7 +258,7 @@ function onPriceInput(line: PosCartLine, value: unknown) {
               variant="solid"
               icon="i-lucide-plus"
               square
-              :disabled="disabled || line.quantity >= lineMaxQuantity(line)"
+              :disabled="disabled || line.quantity >= lineMax(line)"
               @click="emit('changeQty', line.productId, 1)"
             />
           </template>

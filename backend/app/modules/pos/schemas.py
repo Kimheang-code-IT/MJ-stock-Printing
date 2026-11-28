@@ -49,12 +49,14 @@ class SaleItemRequest(BaseModel):
     # Manual SERVICE line: free-text description shown on the invoice.
     description: str | None = Field(default=None, max_length=200)
     quantity: Decimal = Field(default=Decimal("1"), gt=0)
+    # Zero is a valid price (free / promotional line); only negatives are rejected.
     unit_price: Decimal | None = Field(
         default=None,
-        gt=0,
+        ge=0,
         validation_alias=AliasChoices("unit_price", "unitPrice"),
     )
-    # Sold-by-area lines: when both are given, quantity = height × width (m²).
+    # Sold-by-area lines: when both are given, the billed quantity is
+    # height × width × quantity (per-piece m² × piece count).
     height: Decimal | None = Field(default=None, gt=0)
     width: Decimal | None = Field(default=None, gt=0)
     # Selected sale UOM snapshot (invoice display): uom_factor = base units
