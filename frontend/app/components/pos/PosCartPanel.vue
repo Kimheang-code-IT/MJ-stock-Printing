@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatMoney } from '~/composables/module/useModule'
 import type { PosCartLine } from '~/utils/pos/cart'
-import { cartSubtotal, lineAreaM2, lineMaxPieces, lineMaxQuantity, lineNet } from '~/utils/pos/cart'
+import { cartSubtotal, lineAreaM2, lineBilledQuantity, lineMaxPieces, lineMaxQuantity, lineNet } from '~/utils/pos/cart'
 
 const props = withDefaults(defineProps<{
   cart: PosCartLine[]
@@ -138,7 +138,7 @@ function onNoteInput(line: PosCartLine, value: unknown) {
         <span class="size-9 shrink-0" />
         <span class="min-w-0 flex-1">{{ t('app.pos.product') }}</span>
         <span class="w-40 shrink-0 text-center">{{ t('app.pos.height') }} / {{ t('app.pos.width') }}</span>
-        <span v-if="!returnMode" class="w-14 shrink-0 text-center">{{ t('app.pos.areaM2') }}</span>
+        <span v-if="!returnMode" class="w-16 shrink-0 text-center">{{ t('app.pos.areaM2') }}</span>
         <span class="w-32 shrink-0 text-right">{{ t('app.pos.unitPrice') }}</span>
         <span class="w-24 shrink-0 text-center">{{ t('app.pos.qty') }}</span>
         <span class="w-28 shrink-0 text-right">{{ t('app.pos.amount') }}</span>
@@ -245,8 +245,9 @@ function onNoteInput(line: PosCartLine, value: unknown) {
             @update:model-value="onDimensionInput(line, 'width', $event)"
           />
         </div>
-        <span v-if="!returnMode && !line.isService" class="w-14 shrink-0 text-center text-sm tabular-nums">
-          {{ lineArea(line) == null ? '—' : lineArea(line) }}
+        <span v-if="!returnMode && !line.isService" class="w-16 shrink-0 text-center text-sm tabular-nums">
+          <!-- Billed m² = height × width × qty (pieces); display only. -->
+          {{ lineArea(line) == null ? '—' : lineBilledQuantity(line) }}
         </span>
 
         <!-- Unit price: inline direct edit. -->
