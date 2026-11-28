@@ -71,8 +71,10 @@ async def _deliver_reset_code(session: AsyncSession, user: User, chat_id: str) -
     from app.modules.administration.service import get_setting_value
     from app.modules.auth.service import AuthService
     from app.shared.telegram.client import send_message
-    from app.shared.telegram.delivery import format_reset_code_text, normalize_language
+    from app.shared.telegram.delivery import format_reset_code_text, normalize_language, password_reset_enabled
 
+    if not await password_reset_enabled(session):
+        return
     try:
         code, ttl_minutes, handoff_token = await AuthService(session).issue_reset_code(user)
     except Exception as exc:

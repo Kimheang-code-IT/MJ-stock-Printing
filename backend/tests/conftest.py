@@ -100,17 +100,13 @@ def _prepare_database() -> None:
         from app.core import database as db_module
         from app.core.database import Base
 
+        import app.modules.accounting.models  # noqa: F401
         import app.modules.administration.models  # noqa: F401
         import app.modules.auth.models  # noqa: F401
-        import app.modules.backup.models  # noqa: F401
-        import app.modules.brands.models  # noqa: F401
-        import app.modules.categories.models  # noqa: F401
-        import app.modules.customers.models  # noqa: F401
-        import app.modules.delivery.models  # noqa: F401
         import app.modules.pos.models  # noqa: F401
         import app.modules.reports.models  # noqa: F401
+        import app.modules.setups.models  # noqa: F401
         import app.modules.stock.models  # noqa: F401
-        import app.modules.suppliers.models  # noqa: F401
         import app.shared.audit.models  # noqa: F401
         import app.shared.documents.models  # noqa: F401
 

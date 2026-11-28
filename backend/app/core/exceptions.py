@@ -29,6 +29,10 @@ class ConflictError(AppError):
     code = "CONFLICT"
 
 
+class PeriodClosedError(ConflictError):
+    code = "PERIOD_CLOSED"
+
+
 class AuthRequiredError(AppError):
     status_code = status.HTTP_401_UNAUTHORIZED
     code = "AUTH_REQUIRED"

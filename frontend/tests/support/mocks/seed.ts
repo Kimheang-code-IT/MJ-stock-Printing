@@ -50,8 +50,8 @@ export const seedUsers = [
   {
     id: 'u2', username: 'dara', displayName: 'Dara Kim', email: 'dara@mj.local',
     roleId: '2', status: 'Active', lastLogin: daysAgo(1),
-    permissions: ['dashboard.view', 'category.view', 'brand.view', 'stock.view', 'customer.view', 'supplier.view', 'pos.access', 'report.sales', 'delivery.view'],
-    effectivePermissions: ['dashboard.view', 'category.view', 'brand.view', 'stock.view', 'customer.view', 'supplier.view', 'pos.access', 'report.sales', 'delivery.view'],
+    permissions: ['dashboard.view', 'category.view', 'brand.view', 'stock.view', 'customer.view', 'supplier.view', 'pos.access', 'report.sales'],
+    effectivePermissions: ['dashboard.view', 'category.view', 'brand.view', 'stock.view', 'customer.view', 'supplier.view', 'pos.access', 'report.sales'],
   },
   {
     id: 'u3', username: 'sreymom', displayName: 'Sreymom Lim', email: 'sreymom@mj.local',
@@ -72,9 +72,8 @@ export const seedRoles = [
       'dashboard.view', 'category.view', 'brand.view', 'stock.view', 'product.create', 'product.update',
       'customer.view', 'customer.create', 'customer.update', 'supplier.view',
       'pos.access', 'pos.print', 'report.sales',
-      'delivery.view', 'delivery.create', 'delivery.update', 'delivery.confirm', 'delivery.deliver', 'delivery.cancel',
     ],
-    userCount: 1, permissionCount: 22, status: 'Active',
+    userCount: 1, permissionCount: 16, status: 'Active',
   },
   {
     id: '3', name: 'Report Viewer', description: 'Read-only dashboard and reports.',

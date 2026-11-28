@@ -7,7 +7,8 @@ import type { AppRecord } from '~/config/admin-seed'
 import { formatMoney } from '~/composables/module/useModule'
 import { useSaleInvoicePrint } from '~/composables/common/useSaleInvoicePrint'
 import { usePartyLedger } from '~/composables/party/usePartyLedger'
-import { apiErrorMessage } from '~/utils/api/errors'
+import { apiErrorMessage, isApiErrorHandled } from '~/utils/api/errors'
+import { downloadTableExport } from '~/utils/export/table'
 import { listTableRowMetaColumn, type TableRowMetaAction } from '~/utils/table/list-columns'
 import type { ListTableSortOption } from '~/utils/table/list-table'
 import { partyDay, type PartyHistory, type PartyKind } from '~/utils/party/ledger'
@@ -30,13 +31,8 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const preferences = usePreferencesStore()
 const ledger = usePartyLedger()
-const {
-  open: salePrintOpen,
-  busy: salePrintBusy,
-  request: requestSalePrint,
-  confirm: confirmSalePrint,
-  cancel: cancelSalePrint,
-} = useSaleInvoicePrint()
+const toast = useToast()
+const { printSaleById } = useSaleInvoicePrint()
 
 const canEdit = computed(() => props.kind === 'customer'
   ? auth.canAccessPage('pos.access')
@@ -134,7 +130,7 @@ const columns = computed<TableColumn<PartyHistory & Record<string, unknown>>[]>(
       header: t('app.fields.total'),
       enableSorting: false,
       meta: { class: { td: 'text-end tabular-nums', th: 'text-end' } },
-      cell: ({ row }) => h('span', {}, money(row.original.total)) as never,
+      cell: ({ row }) => h('span', {}, money(row.original.total, row.original.currency)) as never,
     },
   ]
   if (!supplier) {
@@ -144,14 +140,14 @@ const columns = computed<TableColumn<PartyHistory & Record<string, unknown>>[]>(
         header: t('app.reports.paidAmount'),
         enableSorting: false,
         meta: { class: { td: 'text-end tabular-nums', th: 'text-end' } },
-        cell: ({ row }) => h('span', {}, money(row.original.paidAmount)) as never,
+        cell: ({ row }) => h('span', {}, money(row.original.paidAmount, row.original.currency)) as never,
       },
       {
         accessorKey: 'debtAmount',
         header: t('app.reports.remainingAmount'),
         enableSorting: false,
         meta: { class: { td: 'text-end tabular-nums font-medium', th: 'text-end' } },
-        cell: ({ row }) => h('span', {}, money(row.original.debtAmount)) as never,
+        cell: ({ row }) => h('span', {}, money(row.original.debtAmount, row.original.currency)) as never,
       },
     )
   }
@@ -177,7 +173,7 @@ function rowPrintActions(row: PartyHistory): TableRowMetaAction[] {
   return [{
     icon: 'i-lucide-printer',
     label: t('app.pos.printInvoice'),
-    onClick: () => requestSalePrint(row.id),
+    onClick: () => { void printSaleById(row.id) },
   }]
 }
 
@@ -190,6 +186,55 @@ const sortOptions = computed<ListTableSortOption[]>(() => [
   },
 ])
 
+/** Bilingual statement export (docs/06): renders the CURRENT filtered
+ *  history rows server-side to PDF or Excel, date-range in the subtitle. */
+const exporting = ref(false)
+async function exportStatement(format: 'pdf' | 'xlsx') {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const kindLabel = props.kind === 'supplier' ? 'Supplier' : 'Customer'
+    await downloadTableExport({
+      title: `${kindLabel} Statement`,
+      subtitle: props.party
+        ? `${props.party.name ?? ''} — ${dateStart.value || '…'} → ${dateEnd.value || '…'}`.trim()
+        : null,
+      format,
+      columns: props.kind === 'customer'
+        ? [
+            { key: 'documentNo', label: 'Invoice No.' },
+            { key: 'date', label: 'Date', type: 'date' },
+            { key: 'currency', label: 'Currency' },
+            { key: 'total', label: 'Total', type: 'money' },
+            { key: 'paidAmount', label: 'Paid', type: 'money' },
+            { key: 'debtAmount', label: 'Remaining', type: 'money' },
+            { key: 'status', label: 'Status' },
+          ]
+        : [
+            { key: 'documentNo', label: 'Purchase No.' },
+            { key: 'date', label: 'Date', type: 'date' },
+            { key: 'currency', label: 'Currency' },
+            { key: 'total', label: 'Total', type: 'money' },
+            { key: 'status', label: 'Status' },
+          ],
+      rows: filteredRows.value as unknown as Array<Record<string, unknown>>,
+    })
+    toast.add({ title: t('core.exportDialog.exported', { n: filteredRows.value.length }), color: 'success' })
+  }
+  catch (error: unknown) {
+    if (!isApiErrorHandled(error)) {
+      toast.add({
+        title: t('core.exportDialog.exportFailed'),
+        description: apiErrorMessage(error, t('core.exportDialog.exportFailed')),
+        color: 'error',
+      })
+    }
+  }
+  finally {
+    exporting.value = false
+  }
+}
+
 /** Edit reuses the original transaction screen (POS / Purchase) with the
  *  invoice loaded; saving reverse-applies the document. Return loads the same
  *  screen in return mode, which reverse-applies stock via the backend. */
@@ -200,22 +245,20 @@ function editMenu(row: PartyHistory): DropdownMenuItem[][] {
   const items: DropdownMenuItem[] = [{
     label: t('app.reports.edit'),
     icon: 'i-lucide-pencil',
-    color: 'primary',
     onSelect: () => {
       void navigateTo(customer
         ? `/pos?editSaleId=${encodeURIComponent(row.id)}`
-        : `/reports/purchases/new?editPurchaseId=${encodeURIComponent(row.id)}&purchaseNo=${documentNo}`)
+        : `/inventory/purchases/new?editPurchaseId=${encodeURIComponent(row.id)}&purchaseNo=${documentNo}`)
     },
   }]
   if (row.returnable) {
     items.push({
       label: t('app.reports.returnAll'),
       icon: 'i-lucide-undo-2',
-      color: 'warning',
       onSelect: () => {
         void navigateTo(customer
           ? `/pos?returnSaleId=${encodeURIComponent(row.id)}`
-          : `/reports/purchases/new?returnPurchaseId=${encodeURIComponent(row.id)}&purchaseNo=${documentNo}`)
+          : `/inventory/purchases/new?returnPurchaseId=${encodeURIComponent(row.id)}&purchaseNo=${documentNo}`)
       },
     })
   }
@@ -228,6 +271,31 @@ function editMenu(row: PartyHistory): DropdownMenuItem[][] {
        (sticky header + footer); viewport units keep it responsive on all
        devices. Mirrors the shared BatchListPanel / QtyHistoryDialog pattern. -->
   <div class="flex h-[60vh] max-h-[70vh] min-h-[55vh] min-w-0 flex-col overflow-hidden">
+    <div class="flex items-center justify-end gap-2 px-3 pt-2">
+      <ReportsExportCenter :party-id="partyId" :party-kind="kind" :party-name="String(party?.name || '')" />
+      <UButton
+        size="sm"
+        variant="soft"
+        color="neutral"
+        icon="i-lucide-file-spreadsheet"
+        :loading="exporting"
+        :aria-label="t('core.exportDialog.title')"
+        @click="exportStatement('xlsx')"
+      >
+        Excel
+      </UButton>
+      <UButton
+        size="sm"
+        variant="soft"
+        color="primary"
+        icon="i-lucide-file-text"
+        :loading="exporting"
+        :aria-label="t('core.exportDialog.title')"
+        @click="exportStatement('pdf')"
+      >
+        PDF
+      </UButton>
+    </div>
     <p v-if="loadError" class="px-3 pt-2 text-sm text-error">{{ loadError }}</p>
     <TableAppListTable
       v-model:search="search"
@@ -254,12 +322,5 @@ function editMenu(row: PartyHistory): DropdownMenuItem[][] {
         />
       </template>
     </TableAppListTable>
-
-    <PosPrintSizeDialog
-      v-model:open="salePrintOpen"
-      :busy="salePrintBusy"
-      @confirm="confirmSalePrint"
-      @cancel="cancelSalePrint"
-    />
   </div>
 </template>

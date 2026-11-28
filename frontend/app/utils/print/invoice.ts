@@ -1,12 +1,19 @@
 import { formatMoney, formatNumber, formatDate, formatDateTime } from '~/utils/format/format-service'
-import { cartTotal, lineAreaM2, lineNet, roundMoney, type PosCartLine } from '~/utils/pos/cart'
+import { cartTotal, lineAreaM2, lineNet, roundMoney, uomDisplayQuantity, uomDisplayUnitPrice, type PosCartLine } from '~/utils/pos/cart'
 import { escapeHtml, PAPER_STYLES, printHtmlDocument, type PrintPaperSize } from '~/utils/print/html'
+import { buildLetterheadHtml } from '~/utils/print/letterhead'
 import type { SaleReceipt } from '~/repositories/contracts/entities'
+
+/** Approved fixed invoice terms, matching the supplied reference form. */
+export const INVOICE_NOTES = [
+  'ការទូទាត់ត្រូវកំណត់ក្នុងរយៈពេល 10 ថ្ងៃបន្ទាប់ពីថ្ងៃចេញវិក្កយបត្រ។',
+  'សូមពិនិត្យមើលអោយបានត្រឹមត្រូវ មុនធ្វើការកក់ប្រាក់ ឬទូទាត់។',
+] as const
 
 export type SaleInvoicePrintLine = Pick<
   PosCartLine,
-  'name' | 'quantity' | 'unitPrice' | 'height' | 'width' | 'areaM2'
->
+  'name' | 'quantity' | 'unitPrice' | 'height' | 'width' | 'areaM2' | 'uomCode'
+> & { lineTotal?: number }
 
 export type SaleInvoicePrintInput = {
   shopName: string
@@ -16,7 +23,10 @@ export type SaleInvoicePrintInput = {
   cashier: string
   currency: string
   lines: SaleInvoicePrintLine[]
-  deliveryPrice: number
+  /** Authoritative saved amounts; cart-derived fallback is for unsaved previews. */
+  subtotalAmount?: number
+  totalAmount?: number
+  deliveryPrice?: number
   /** Customer's open (unpaid) debt before this sale — printed as ខ្វះមុន. */
   previousDebtAmount: number
   /** Cash received at checkout (covers this sale + any settled previous debt). */
@@ -25,11 +35,12 @@ export type SaleInvoicePrintInput = {
   outstandingAmount: number
   /** Currency to render the printed document in (defaults to `currency`). */
   displayCurrency?: string
-  /** Exchange rate as **1 USD = X KHR**; required when `displayCurrency` differs. */
+  /** KHR per USD snapshot, also used for the equivalent Total in KHR row. */
   exchangeRate?: number
   /** Letterhead (App Info branding): logo, business name, address, phone. */
   logoUrl?: string
   businessName?: string
+  businessDescription?: string
   businessAddress?: string
   businessPhone?: string
   /** Customer contact shown in the info block. */
@@ -37,6 +48,23 @@ export type SaleInvoicePrintInput = {
   customerPhone?: string
   /** Free-text amount in words (printed as an empty line when omitted). */
   amountInWords?: string
+  /** Legacy payload retained for compatibility; approved fixed terms take precedence. */
+  notes?: string[]
+}
+
+/**
+ * Resolve a printable amount. Missing, NaN and infinite values become 0 so the
+ * paper can never show `#VALUE!`, `NaN` or `Infinity` (docs/03 §A4 invoice).
+ */
+function printableAmount(value: unknown): number {
+  const amount = Number(value)
+  return Number.isFinite(amount) ? amount : 0
+}
+
+/** Number-ish → number, else undefined (for optional UOM factors on records). */
+function toNumber(value: unknown): number | undefined {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
 /**
@@ -60,7 +88,7 @@ function formatPrintMoney(
   displayCurrency: string,
   exchangeRate: number,
 ): string {
-  const amount = Number(value || 0)
+  const amount = printableAmount(value)
   const converting = displayCurrency !== recordCurrency && exchangeRate > 0
   const converted = converting
     ? (displayCurrency === 'KHR' ? amount * exchangeRate : amount / exchangeRate)
@@ -201,15 +229,6 @@ function emptyInvoiceRows(fillerRows: number, rowMm: number): string {
     </tr>`
 }
 
-/** Absolute URL for a logo asset so it resolves inside the print iframe. */
-function absoluteAssetUrl(url?: string): string {
-  const raw = String(url || '').trim()
-  if (!raw) return ''
-  if (/^(https?:|data:|blob:)/i.test(raw)) return raw
-  if (typeof window !== 'undefined' && raw.startsWith('/')) return `${window.location.origin}${raw}`
-  return raw
-}
-
 /** Positive dimension/area value for the invoice grid, else blank. */
 function dimensionCell(value: unknown): string {
   const amount = Number(value)
@@ -238,49 +257,83 @@ export function buildSaleInvoiceHtml(
   const converting = displayCurrency !== input.currency && exchangeRate > 0
   const money = (value: unknown) => escapeHtml(formatPrintMoney(value, input.currency, displayCurrency, exchangeRate))
   const lines = input.lines.map(asCartLine)
-  const subtotal = cartTotal(lines)
+  const subtotal = input.subtotalAmount == null ? cartTotal(lines) : printableAmount(input.subtotalAmount)
   // The checkout grand total includes delivery. Keep the printed invoice in
   // lockstep with the amount saved by POS instead of showing item lines only.
   const deliveryPrice = Math.max(0, Number(input.deliveryPrice || 0))
-  const total = roundMoney(subtotal + deliveryPrice)
-  const layout = planInvoiceLayout(lines.length, paperSize)
+  const total = input.totalAmount == null ? roundMoney(subtotal + deliveryPrice) : printableAmount(input.totalAmount)
+  // The paper must always print a real balance. Use the caller's outstanding
+  // amount when it is a finite number; otherwise derive it from the invoice
+  // total + prior debt - deposit. Never emit NaN/Infinity/#VALUE!.
+  const depositAmount = printableAmount(input.depositAmount)
+  const previousDebtAmount = printableAmount(input.previousDebtAmount)
+  const balance = Number.isFinite(Number(input.outstandingAmount))
+    ? printableAmount(input.outstandingAmount)
+    : roundMoney(total + previousDebtAmount - depositAmount)
+  // Wrapped descriptions consume more physical space than a short item row.
+  // Names are limited to 200 characters by the API; reserve one grid unit for
+  // each wrapped line so totals/signatures cannot be clipped by long names.
+  const weights = lines.map(line => Math.max(1, Math.ceil(String(line.name).length / 38)))
+  const layout = planInvoiceLayout(weights.reduce((sum, weight) => sum + weight, 0), paperSize)
+  if (weights.some(weight => weight > 1)) {
+    const pageRows: number[] = []
+    const fillers: number[] = []
+    let remaining = weights.reduce((sum, weight) => sum + weight, 0)
+    let cursor = 0
+    while (remaining > layout.firstPageCapacity) {
+      const budget = Math.min(layout.continuationPageCapacity, Math.ceil(remaining / 2))
+      let used = 0
+      let count = 0
+      while (cursor < weights.length && used + weights[cursor]! <= budget) {
+        used += weights[cursor++]!
+        count += 1
+      }
+      if (!count) { used = weights[cursor++]!; count = 1 }
+      pageRows.push(count)
+      fillers.push(Math.max(0, layout.continuationPageCapacity - used))
+      remaining -= used
+    }
+    pageRows.push(weights.length - cursor)
+    fillers.push(Math.max(0, layout.firstPageCapacity - remaining))
+    layout.pageRows = pageRows
+    layout.pageFillerRows = fillers
+    layout.pages = pageRows.length
+    layout.multipage = layout.pages > 1
+  }
 
   const businessName = String(input.businessName || input.shopName || '').trim()
   // MJ Printing's supplied logo is the invoice default. App Info can still
   // override it, but an empty setting must never produce a blank letterhead
   // (especially on historical reprints that only carry the shop name).
-  const logoUrl = absoluteAssetUrl(input.logoUrl || '/logo.png')
   const businessAddress = String(input.businessAddress || '').trim()
   const businessPhone = String(input.businessPhone || '').trim()
   const customerAddress = String(input.customerAddress || '').trim()
   const customerPhone = String(input.customerPhone || '').trim()
   // The reference form shows a USD total plus the equivalent grand total in
   // riel; that second line only exists when we know the USD→KHR rate.
-  const showKhr = displayCurrency !== 'KHR' && exchangeRate > 0
+  const showKhr = displayCurrency !== 'KHR' && Number.isFinite(exchangeRate) && exchangeRate > 1
+  const totalInKhr = input.currency === 'KHR' ? total : total * exchangeRate
 
-  const letterhead = (logoUrl || businessName) ? `
-  <div class="inv-letterhead">
-    ${logoUrl ? `<div class="inv-logo"><img src="${escapeHtml(logoUrl)}" alt=""></div>` : ''}
-    <div class="inv-company">
-      ${businessName ? `<p class="inv-company-name">${escapeHtml(businessName)}</p>` : ''}
-      ${businessAddress ? `<p class="inv-company-line">${escapeHtml(businessAddress)}</p>` : ''}
-      ${businessPhone ? `<p class="inv-company-line">${escapeHtml(businessPhone)}</p>` : ''}
-    </div>
-  </div>` : ''
+  const letterhead = buildLetterheadHtml({ businessName, businessDescription: input.businessDescription, logoUrl: input.logoUrl, businessAddress, businessPhone })
+
+  const field = (km: string, en: string, value: string, className = '') => `<div class="inv-field"><span>${km}<small>${en}</small></span><strong class="${className}">${escapeHtml(value)}</strong></div>`
 
   const infoBlock = `
   <div class="inv-info">
     <div class="inv-info-left">
-      <p><span class="inv-label">ឈ្មោះសហគ្រាស ឬអតិថិជន / Enterprise name/Customer</span> : <strong>${escapeHtml(input.customerName || '—')}</strong></p>
-      <p><span class="inv-label">អាសយដ្ឋាន / Address</span> : <strong>${escapeHtml(customerAddress || '—')}</strong></p>
-      <p><span class="inv-label">ទូរស័ព្ទលេខ / Telephone No</span> : <strong>${escapeHtml(customerPhone || '—')}</strong></p>
+      ${field('ឈ្មោះសហគ្រាស ឬអតិថិជន:', 'Enterprise name/Customer:', input.customerName || '—')}
+      ${field('អាសយដ្ឋាន:', 'Address:', customerAddress || '—')}
+      ${field('ទូរស័ព្ទលេខ:', 'Telephone No:', customerPhone || '—')}
     </div>
     <div class="inv-info-right">
       <p class="inv-title"><span>វិក្កយបត្រ</span><span>INVOICE</span></p>
-      <p><span class="inv-label">លេខវិក្កយបត្រ / Invoice No</span> : <strong class="inv-no">${escapeHtml(input.invoiceNo)}</strong></p>
-      <p><span class="inv-label">កាលបរិច្ឆេទ / Date</span> : <strong>${escapeHtml(input.dateLabel)}</strong></p>
-      <p><span class="inv-label">អ្នកលក់ / Seller</span> : <strong>${escapeHtml(input.cashier || '—')}</strong></p>
-      <p><span class="inv-label">លុយ ជាអក្សរ / Amount in words</span> : <strong>${escapeHtml(input.amountInWords || '')}</strong></p>${converting ? `\n      <p><span class="inv-label">អត្រាប្តូរប្រាក់ / Exchange rate</span> : <strong>1 USD = ${escapeHtml(formatNumber(Math.round(exchangeRate)))} KHR</strong></p>` : ''}
+      <div class="inv-document-meta">
+      ${field('លេខវិក្កយបត្រ:', 'Invoice No:', input.invoiceNo, 'inv-no')}
+      ${field('កាលបរិច្ឆេទ:', 'Date:', input.dateLabel)}
+      ${field('អ្នកលក់:', 'Seller:', input.cashier || '—')}
+      ${input.amountInWords ? field('លុយជាអក្សរ:', 'Amount in words:', input.amountInWords) : ''}
+      ${converting || showKhr ? field('អត្រាប្តូរប្រាក់:', 'Exchange rate:', `1 USD = ${formatNumber(exchangeRate, { maximumFractionDigits: 6 })} KHR`) : ''}
+      </div>
     </div>
   </div>`
 
@@ -293,9 +346,9 @@ export function buildSaleInvoiceHtml(
       <td class="num center">${dimensionCell(line.height)}</td>
       <td class="num center">${dimensionCell(line.width)}</td>
       <td class="num center">${area == null ? '' : dimensionCell(area)}</td>
-      <td class="num center">${escapeHtml(line.quantity)}</td>
+      <td class="num center">${escapeHtml(line.quantity)}${line.uomCode ? ` ${escapeHtml(line.uomCode)}` : ''}</td>
       <td class="num center">${money(line.unitPrice)}</td>
-      <td class="num">${money(lineNet(line))}</td>
+      <td class="num">${money(input.lines[offset + index]?.lineTotal ?? lineNet(line))}</td>
     </tr>`
   }).join('')
 
@@ -320,30 +373,28 @@ export function buildSaleInvoiceHtml(
     const pageLabel = layout.pages > 1
       ? `<p class="page-number">Page ${pageIndex + 1} / ${layout.pages}</p>`
       : ''
+    const noteHtml = INVOICE_NOTES.map(note => `<p>${escapeHtml(note)}</p>`).join('')
     const footer = !isLast ? '' : `
   <div class="doc-footer">
     <div class="inv-footer-row">
-      <div class="inv-thanks">
-        <p>សូមអរគុណចំពោះការគាំទ្រ!</p>
-        <p>Thank you for your business!</p>
-      </div>
+      <div class="inv-thanks">${noteHtml}</div>
       <table class="inv-summary">
         ${deliveryPrice > 0 ? `<tr><td class="label">សរុបរង / Subtotal</td><td class="num">${money(subtotal)}</td></tr>\n        <tr><td class="label">ថ្លៃដឹកជញ្ជូន / Delivery</td><td class="num">${money(deliveryPrice)}</td></tr>` : ''}
-        <tr><td class="label">សរុប / Total (${escapeHtml(displayCurrency)})</td><td class="num">${money(total)}</td></tr>
-        ${input.previousDebtAmount > 0 ? `<tr><td class="label">ខ្វះមុន / Previous debt</td><td class="num">${money(input.previousDebtAmount)}</td></tr>` : ''}
-        <tr><td class="label">ប្រាក់កក់ / Deposit</td><td class="num">${money(input.depositAmount)}</td></tr>
-        <tr><td class="label">សមតុល្យ / Balance</td><td class="num">${money(input.outstandingAmount)}</td></tr>
-        ${showKhr ? `<tr class="grand"><td class="label" colspan="2"><span>សរុបជារៀល / Total in KHR</span><strong>${khrMoney(total * exchangeRate)}</strong></td></tr>` : ''}
+        <tr><td class="label">សរុបបូកបញ្ចូល<small>Total (${escapeHtml(displayCurrency)})</small></td><td class="num">${money(total)}</td></tr>
+        ${previousDebtAmount > 0 ? `<tr><td class="label">ខ្វះមុន / Previous debt</td><td class="num">${money(previousDebtAmount)}</td></tr>` : ''}
+        <tr><td class="label">ប្រាក់កក់<small>Deposit</small></td><td class="num">${money(depositAmount)}</td></tr>
+        <tr><td class="label">នៅខ្វះ<small>Balance</small></td><td class="num">${money(balance)}</td></tr>
+        ${showKhr ? `<tr class="grand"><td class="label">សរុបជារៀល<small>Total in KHR</small></td><td class="num">${khrMoney(totalInKhr)}</td></tr>` : ''}
       </table>
     </div>
     <div class="signs">
       <div class="sign">
         <div class="line"></div>
-        <p>ហត្ថលេខា និងឈ្មោះ:អតិថិជន / Customer&#39;s Signature &amp; Name</p>
+        <p>ហត្ថលេខា និងឈ្មោះ:អតិថិជន<small>Customer&#39;s Signature &amp; Name</small></p>
       </div>
       <div class="sign">
         <div class="line"></div>
-        <p>ហត្ថលេខា និងឈ្មោះ:អ្នកលក់ / Seller&#39;s Signature &amp; Name</p>
+        <p>ហត្ថលេខា និងឈ្មោះ:អ្នកលក់<small>Seller&#39;s Signature &amp; Name</small></p>
       </div>
     </div>
   </div>`
@@ -362,7 +413,7 @@ export function buildSaleInvoiceHtml(
         <th class="num center">ទទឹង</th>
         <th class="num center">ម៉ែត្រ</th>
         <th class="num center">ចំនួន</th>
-        <th class="num center">តម្លៃ/m²</th>
+        <th class="num center">តម្លៃ</th>
         <th class="num">ទឹកប្រាក់</th>
       </tr>
       <tr class="head-en">
@@ -372,7 +423,7 @@ export function buildSaleInvoiceHtml(
         <th class="num center">Width</th>
         <th class="num center">m</th>
         <th class="num center">Qty</th>
-        <th class="num center">Price/m²</th>
+        <th class="num center">U.Price</th>
         <th class="num">Amount</th>
       </tr>
     </thead>
@@ -420,16 +471,24 @@ export function saleInvoicePrintInputFromRecord(
     exchangeRate: Number(record.exchangeRate || 0) || undefined,
     lines: items.map(item => ({
       name: String(item.name ?? ''),
-      quantity: Number(item.quantity || 0),
-      unitPrice: Number(item.price ?? item.unitPrice ?? 0),
+      // Stored base quantity → entered quantity in the selected sale UOM.
+      quantity: uomDisplayQuantity(Number(item.quantity || 0), toNumber(item.uomFactor ?? item.uom_factor)),
+      uomCode: item.uomCode ?? item.uom_code ? String(item.uomCode ?? item.uom_code) : undefined,
+      unitPrice: uomDisplayUnitPrice(Number(item.price ?? item.unitPrice ?? 0), toNumber(item.uomFactor ?? item.uom_factor)),
+      lineTotal: item.total == null && item.lineTotal == null ? undefined : Number(item.total ?? item.lineTotal),
       height: Number(item.height || 0) || undefined,
       width: Number(item.width || 0) || undefined,
       areaM2: Number(item.areaM2 ?? item.area_m2 ?? 0) || undefined,
     })),
     deliveryPrice: Number(record.deliveryPrice ?? 0),
+    subtotalAmount: record.subtotal == null ? undefined : Number(record.subtotal),
+    totalAmount: record.grandTotal == null && record.total == null ? undefined : Number(record.grandTotal ?? record.total),
     previousDebtAmount: Number(record.previousDebtAmount ?? 0),
     depositAmount: Number(record.depositAmount ?? record.deposit ?? 0),
     outstandingAmount: Number(record.remaining ?? record.outstandingAmount ?? 0),
+    customerAddress: String(record.customerAddress ?? record.customer_address ?? '') || undefined,
+    customerPhone: String(record.customerPhone ?? record.customer_phone ?? '') || undefined,
+    notes: record.footer ? [String(record.footer)] : undefined,
   }
 }
 
@@ -452,15 +511,25 @@ export function saleReceiptPrintInput(
     exchangeRate: Number(receipt.exchangeRate || 0) || undefined,
     lines: receipt.items.map(item => ({
       name: item.name,
-      quantity: Number(item.quantity || 0),
-      unitPrice: Number(item.unitPrice || 0),
+      // Stored base quantity → entered quantity in the selected sale UOM.
+      quantity: uomDisplayQuantity(Number(item.quantity || 0), item.uomFactor),
+      uomCode: item.uomCode,
+      unitPrice: uomDisplayUnitPrice(Number(item.unitPrice || 0), item.uomFactor),
+      lineTotal: item.total,
       height: Number(item.height || 0) || undefined,
       width: Number(item.width || 0) || undefined,
       areaM2: Number(item.areaM2 ?? 0) || undefined,
     })),
     deliveryPrice: Number(receipt.deliveryPrice || 0),
+    subtotalAmount: receipt.subtotal,
+    totalAmount: receipt.total,
     previousDebtAmount: 0,
-    depositAmount: Number(receipt.deposit || 0),
+    // `deposit` is the amount paid at checkout; fall back to paidAmount for
+    // receipts that only carry the aggregate paid figure.
+    depositAmount: Number(receipt.deposit || receipt.paidAmount || 0),
     outstandingAmount: Number(receipt.remaining || 0),
+    customerAddress: receipt.customerAddress,
+    customerPhone: receipt.customerPhone,
+    notes: receipt.notes ? [receipt.notes] : undefined,
   }
 }

@@ -82,7 +82,15 @@ export function useModuleLabel() {
 
 export function useModuleRoute() {
   const route = useRoute()
-  const module = computed(() => getModule(route.path))
+  // `?view=returns` switches a report page to its returns context
+  // (Sales Report / Purchase Report own their return history).
+  const module = computed(() => {
+    const base = getModule(route.path)
+    if (base?.returnsModulePath && String(route.query.view || '') === 'returns') {
+      return getModule(base.returnsModulePath) || base
+    }
+    return base
+  })
   const isCreate = computed(() => route.path.endsWith('/new') || route.params.id === 'new')
   const recordId = computed(() => isCreate.value ? '' : String(route.params.id || ''))
   return { module, isCreate, recordId, route }
@@ -115,6 +123,14 @@ export function emptyModuleRecord(module: ModuleConfig) {
     record.lastValue = 0
     record.paddingLength = 6
     record.status = 'ACTIVE'
+  }
+  if (module.collection === 'accountingPeriods') {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Phnom_Penh', year: 'numeric', month: '2-digit' }).formatToParts(new Date())
+    const year = Number(parts.find(part => part.type === 'year')!.value)
+    const month = Number(parts.find(part => part.type === 'month')!.value)
+    record.startDate = `${year}-${String(month).padStart(2, '0')}-01`
+    record.endDate = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10)
+    record.status = 'OPEN'
   }
   return record
 }

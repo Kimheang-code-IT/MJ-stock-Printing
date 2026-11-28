@@ -204,7 +204,9 @@ export function useApi() {
               // the generic toast. Unwired flows keep the toast.
               if (Object.keys(normalized.fieldErrors).length === 0 || !hasInlineFieldErrorConsumer()) {
                 toast.add({
-                  title: t('api.errorTitle', { status: response.status }),
+                  title: normalized.code === 'PERIOD_CLOSED'
+                    ? t('api.periodClosedTitle')
+                    : t('api.errorTitle', { status: response.status }),
                   description: normalized.message || t('api.somethingWentWrong'),
                   color: 'error'
                 })

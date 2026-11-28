@@ -11,6 +11,7 @@ export interface PartyHistory {
   documentNo: string
   date: string | null
   total: number
+  currency: string
   paidAmount: number
   debtAmount: number
   status: string
@@ -46,6 +47,7 @@ export function normalizePartyHistory(
     documentNo: asText(kind === 'customer' ? row.invoice_no : row.document_no),
     date: asText(row.sale_date ?? row.transaction_date) || null,
     total: asNumber(kind === 'customer' ? row.grand_total : row.total),
+    currency: asText(row.currency) || 'USD',
     paidAmount: asNumber(row.paid_amount),
     debtAmount: asNumber(row.debt_amount),
     status: asText(kind === 'customer' ? row.payment_status || row.sale_status : row.status),

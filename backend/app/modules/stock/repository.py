@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.image.service import resolve_media_url
@@ -21,19 +21,38 @@ def _product_aggregates(product_id: uuid.UUID, grouped: dict) -> dict:
     row = grouped.get(product_id)
     if row is None:
         return {
+            "opening_stock": Decimal("0"),
             "stock_in_qty": Decimal("0"),
             "stock_out_qty": Decimal("0"),
             "damage_qty": Decimal("0"),
         }
     return {
+        "opening_stock": Decimal(row["opening_stock"]).quantize(Decimal("0.0001")),
         "stock_in_qty": Decimal(row["stock_in_qty"]).quantize(Decimal("0.0001")),
         "stock_out_qty": Decimal(row["stock_out_qty"]).quantize(Decimal("0.0001")),
         "damage_qty": Decimal(row["damage_qty"]).quantize(Decimal("0.0001")),
     }
 
 
+def _uom_price_to_out(price) -> dict:
+    uom = price.uom_ref
+    return {
+        "id": price.id,
+        "uom_id": price.uom_id,
+        "uom_code": uom.code if uom else None,
+        "uom_name": uom.name if uom else None,
+        "uom_symbol": uom.symbol if uom else None,
+        "factor_to_base": price.factor_to_base,
+        "sale_price": price.sale_price,
+        "is_default_sale": price.is_default_sale,
+    }
+
+
 def product_to_out(product: Product, *, grouped: dict | None = None) -> dict:
     aggregates = _product_aggregates(product.id, grouped or {})
+    base_uom = product.base_uom_ref
+    purchase_uom = product.purchase_uom_ref
+    sale_uom = product.sale_uom_ref
     data = {
         "id": product.id,
         "sku": product.sku,
@@ -44,6 +63,15 @@ def product_to_out(product: Product, *, grouped: dict | None = None) -> dict:
         "brand_name": product.brand_ref.name if product.brand_ref else None,
         "supplier_id": product.supplier_id,
         "supplier_name": product.supplier_ref.name if product.supplier_ref else None,
+        "base_uom_id": product.base_uom_id,
+        "base_uom_code": base_uom.code if base_uom else None,
+        "base_uom_name": base_uom.name if base_uom else None,
+        "base_uom_symbol": base_uom.symbol if base_uom else None,
+        "purchase_uom_id": product.purchase_uom_id,
+        "purchase_uom_code": purchase_uom.code if purchase_uom else None,
+        "sale_uom_id": product.sale_uom_id,
+        "sale_uom_code": sale_uom.code if sale_uom else None,
+        "uom_prices": [_uom_price_to_out(price) for price in product.uom_prices or []],
         "cost_price": product.cost_price,
         "selling_price": product.selling_price,
         "minimum_stock": product.minimum_stock,
@@ -161,16 +189,6 @@ class ProductRepository:
         )
         return int(result.scalar_one())
 
-    async def count_delivery_items(self, product_id: uuid.UUID) -> int:
-        from app.modules.delivery.models import DeliveryNoteItem
-
-        result = await self.session.execute(
-            select(func.count())
-            .select_from(DeliveryNoteItem)
-            .where(DeliveryNoteItem.product_id == product_id)
-        )
-        return int(result.scalar_one())
-
     async def aggregate_movements(self, product_ids: list[uuid.UUID]) -> dict:
         """Per-product stock read-model aggregates.
 
@@ -179,10 +197,15 @@ class ProductRepository:
         """
         if not product_ids:
             return {}
+        ordinary = StockMovement.reference_type.is_distinct_from("opening_stock")
+        opening = func.coalesce(func.sum(case(
+            (StockMovement.reference_type == "opening_stock", StockMovement.quantity_delta),
+            else_=0,
+        )), 0)
         stock_in = func.coalesce(
             func.sum(
                 case(
-                    (StockMovement.movement_type.in_(STOCK_IN_TYPES), StockMovement.quantity_delta),
+                    (and_(ordinary, StockMovement.movement_type.in_(STOCK_IN_TYPES)), StockMovement.quantity_delta),
                     else_=0,
                 )
             ),
@@ -191,7 +214,7 @@ class ProductRepository:
         stock_out = func.coalesce(
             func.sum(
                 case(
-                    (StockMovement.movement_type.in_(STOCK_OUT_TYPES), -StockMovement.quantity_delta),
+                    (and_(ordinary, StockMovement.movement_type.in_(STOCK_OUT_TYPES)), -StockMovement.quantity_delta),
                     else_=0,
                 )
             ),
@@ -209,6 +232,7 @@ class ProductRepository:
         movement_rows = await self.session.execute(
             select(
                 StockMovement.product_id,
+                opening.label("opening_stock"),
                 stock_in.label("stock_in_qty"),
                 stock_out.label("stock_out_qty"),
                 damage.label("damage_qty"),
@@ -218,6 +242,7 @@ class ProductRepository:
         )
         return {
             row.product_id: {
+                "opening_stock": row.opening_stock,
                 "stock_in_qty": row.stock_in_qty,
                 "stock_out_qty": row.stock_out_qty,
                 "damage_qty": row.damage_qty,

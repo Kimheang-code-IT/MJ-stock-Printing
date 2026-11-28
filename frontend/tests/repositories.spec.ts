@@ -43,6 +43,17 @@ afterEach(() => {
 })
 
 describe('collection → endpoint mapping', () => {
+  it('loads finance entries after the first API page so totals cover the whole period', async () => {
+    const captured = withFakeApi(request => ({
+      data: Array.from({ length: request.query?.page === 1 ? 500 : 1 }, (_, index) => ({ id: `${request.query?.page}-${index}`, date: '2026-11-28', type: 'income', amount: '1.00', currency: 'USD' })),
+      meta: { page: request.query?.page, limit: 500, total: 501 },
+    }))
+    const rows = await createHttpFinanceRepository().entries('2026-11-01', '2026-11-30')
+    expect(rows).toHaveLength(501)
+    expect(rows.reduce((sum, row) => sum + row.amount, 0)).toBe(501)
+    expect(captured.map(request => request.query?.page)).toEqual([1, 2])
+  })
+
   it('maps every frontend collection to its /api/v1 resource', () => {
     expect(CollectionEndpoints.categories).toBe('/api/v1/categories')
     expect(CollectionEndpoints.products).toBe('/api/v1/products')
@@ -61,7 +72,6 @@ describe('collection → endpoint mapping', () => {
     expect(ApiEndpoints.STOCK_IN).toBe('/api/v1/stock/in')
     expect(ApiEndpoints.STOCK_ADJUST).toBe('/api/v1/stock/adjust')
     expect(ApiEndpoints.STOCK_DAMAGE).toBe('/api/v1/stock/damage')
-    expect(ApiEndpoints.STOCK_EXPIRE).toBe('/api/v1/stock/expire')
     expect(ApiEndpoints.PRODUCT_HISTORY('prd1')).toBe('/api/v1/stock/products/prd1/history')
     expect(ApiEndpoints.PRODUCT_COST_HISTORY('prd1')).toBe('/api/v1/stock/products/prd1/cost-history')
     expect(ApiEndpoints.POS_RECEIPT('sale1')).toBe('/api/v1/pos/sales/sale1/receipt')
@@ -80,6 +90,48 @@ describe('collection → endpoint mapping', () => {
 })
 
 describe('http entity repository', () => {
+  it('loads every line of an exact purchase document before grouping it for editing', async () => {
+    const captured = withFakeApi(request => ({
+      data: Array.from({ length: request.query?.page === 2 ? 1 : 500 }, (_, index) => ({
+        transaction_id: 'old-purchase', stock_transaction_item_id: `${request.query?.page || 1}-${index}`,
+        document_no: 'STI-OLD', transaction_date: '2025-01-01T10:00:00Z',
+        quantity: '1', returned_quantity: '0', returnable_quantity: '1', total_cost: '1', cost_price: '1',
+      })),
+      meta: { page: request.query?.page || 1, limit: 500, total: 501 },
+    }))
+    const result = await createHttpEntityRepository().list('stockIns', { transactionId: 'old-purchase', limit: 500 })
+    expect(captured).toHaveLength(2)
+    expect(captured[0]?.query).toMatchObject({ transaction_id: 'old-purchase', limit: 500 })
+    expect(captured[1]?.query).toMatchObject({ transaction_id: 'old-purchase', page: 2 })
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]?.items).toHaveLength(501)
+    expect(result.items[0]?.total).toBe(501)
+  })
+
+  it('reads opening and damage stock and sends only the editable opening quantity', async () => {
+    const stored = { id: 'prd-opening', name: 'Opening product', opening_stock: '12.3456', damage_qty: '2.0000', stock_in_qty: '5.0000' }
+    const captured = withFakeApi(request => ({ data: request.method === 'GET' && request.url === CollectionEndpoints.products ? [stored] : stored }))
+    const repo = createHttpEntityRepository()
+    expect((await repo.list('products')).items[0]).toMatchObject({ openingStock: '12.3456', damageQty: '2.0000', stockInQty: '5.0000' })
+    await repo.update('products', 'prd-opening', { openingStock: '10.125', damageQty: 99, quantity: 999 })
+    expect(captured[1]?.body).toEqual({ opening_stock: 10.125 })
+  })
+
+  it('maps accounting-period documents and posts only the allowed editable fields', async () => {
+    const stored = { id: 'period-1', period_name: 'November 2026', start_date: '2026-11-01', end_date: '2026-11-30', status: 'OPEN', closed_at: null, created_at: '2026-11-28T01:00:00Z' }
+    const captured = withFakeApi(request => ({ data: request.method === 'GET' && request.url === CollectionEndpoints.accountingPeriods ? [stored] : stored }))
+    const repo = createHttpEntityRepository()
+    const listed = await repo.list('accountingPeriods')
+    expect(listed.items[0]).toMatchObject({ periodName: 'November 2026', startDate: '2026-11-01', endDate: '2026-11-30', status: 'OPEN' })
+    const saved = await repo.create('accountingPeriods', { periodName: ' November 2026 ', startDate: '2026-11-01', endDate: '2026-11-30', status: 'CLOSED', closedAt: 'forged', currency: 'USD' })
+    expect(captured[1]?.body).toEqual({ period_name: 'November 2026', start_date: '2026-11-01', end_date: '2026-11-30' })
+    expect(saved.periodName).toBe('November 2026')
+    expect(await repo.get('accountingPeriods', 'period-1')).toMatchObject({ periodName: 'November 2026' })
+    expect(captured[2]?.url).toBe(`${CollectionEndpoints.accountingPeriods}/period-1`)
+    await repo.update('accountingPeriods', 'period-1', { periodName: 'Revised', startDate: '2026-11-02', endDate: '2026-11-29' })
+    expect(captured[3]?.body).toEqual({ period_name: 'Revised', start_date: '2026-11-02', end_date: '2026-11-29' })
+  })
+
   it('translates list queries into named parameters and keeps pagination meta', async () => {
     const captured = withFakeApi(() => ({
       data: [{ id: 'prd-001', code: 'P-001' }],
@@ -196,7 +248,6 @@ describe('http POS/stock command endpoints (spec §7)', () => {
       paidAmount: 20,
       note: 'leave at desk',
       includedDebtIds: ['debt-9'],
-      deliveryPrice: 2.5,
       deposit: 0,
       currency: 'KHR',
       exchangeRate: 41000,
@@ -209,7 +260,6 @@ describe('http POS/stock command endpoints (spec §7)', () => {
       amount_received: 20,
       note: 'leave at desk',
       included_debt_ids: ['debt-9'],
-      delivery_price: 2.5,
       deposit: 0,
       currency: 'KHR',
       exchange_rate: 41000,
@@ -297,6 +347,18 @@ describe('http stock query endpoints (spec §7 product-scoped)', () => {
 })
 
 describe('http finance endpoints (spec §7 reports)', () => {
+  it.each([['Cash', 'CASH'], ['Bank', 'BANK_QR']])('maps %s consistently across new payment requests', async (label, canonical) => {
+    const captured = withFakeApi(() => ({ data: { id: 'payment-method-check' } }))
+    const commands = createHttpPosCommandRepository()
+    await commands.completeSale({ items: [], paymentMethod: label, paidAmount: 5 })
+    await commands.createPurchase({ lines: [], paymentMethod: label, paidAmount: 5 })
+    await commands.payCustomerDebt({ customerId: 'cus-1', debtId: 'ar-1', amount: 5, paymentMethod: label })
+    await commands.paySupplierDebt({ supplierId: 'sup-1', debtId: 'ap-1', amount: 5, paymentMethod: label })
+    await createHttpFinanceRepository().createExpense({ date: '2026-11-28', category: 'Rent', amount: 5, paymentMethod: label })
+    expect(captured).toHaveLength(5)
+    for (const request of captured) expect(request.body).toMatchObject({ payment_method: canonical })
+  })
+
   it('reads the canonical finance path and maps snake_case entry rows', async () => {
     const captured = withFakeApi(handler => handler.url === '/api/v1/reports/finance'
       ? { data: { income: 100, expense: 40, net: 60, outstanding: 25 } }

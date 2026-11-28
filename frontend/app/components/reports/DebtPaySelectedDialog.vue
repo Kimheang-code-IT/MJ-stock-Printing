@@ -28,7 +28,7 @@ const preferences = usePreferencesStore()
 const amount = ref<number | undefined>()
 const paymentMethod = ref('Cash')
 const reference = ref('')
-const methodOptions = PAYMENT_METHODS.filter(method => method !== 'Credit')
+const methodOptions = PAYMENT_METHODS
 
 const currency = computed(() => debtCurrency(props.debts[0], props.currency || preferences.currency || 'USD'))
 const party = computed(() => String(props.debts[0]?.customer || props.debts[0]?.supplier || ''))

@@ -19,8 +19,7 @@ from app.modules.administration.repository import SettingsRepository
 # Import Brand/Category models so configure_mappers() (triggered by the
 # cleanup fixture's delete) resolves Product's string relationships even
 # when the session-scoped DB setup has not run yet.
-import app.modules.brands.models  # noqa: F401
-import app.modules.categories.models  # noqa: F401
+import app.modules.setups.models  # noqa: F401
 from app.shared.telegram.inquiry import (
     DISABLED_REPLY,
     UNLINKED_REPLY,
@@ -186,7 +185,16 @@ async def test_current_stock_returns_read_data(client, db_session):
     await make_stocked_product(
         client, await admin_headers(client), sku=f"CUR-{tag}", name=f"Current {tag}", qty="7"
     )
-    text, total_pages = await run_tool(db_session, InquiryAction(tool="current_stock"))
+    # The ledger is alphabetical and PAGED: the whole suite accumulates many
+    # products, so page through until the new product is visible instead of
+    # assuming it lands on page 1.
+    text, total_pages = "", 1
+    for page in range(1, 60):
+        text, total_pages = await run_tool(
+            db_session, InquiryAction(tool="current_stock", page=page)
+        )
+        if f"CUR-{tag}" in text:
+            break
     assert f"Current {tag}" in text
     assert f"CUR-{tag}" in text
     assert "7" in text

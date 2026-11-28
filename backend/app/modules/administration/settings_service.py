@@ -15,8 +15,7 @@ from typing import Any
 from sqlalchemy import delete, update
 
 from app.modules.administration.service import SETTING_GROUPS, AdministrationService
-from app.modules.customers.models import CustomerDebt
-from app.modules.delivery.models import DeliveryNote, DeliveryNoteItem, DeliveryNoteSale
+from app.modules.setups.models import CustomerDebt
 from app.modules.pos.models import (
     Payment,
     Sale,
@@ -32,7 +31,7 @@ from app.modules.stock.models import (
     StockTransaction,
     StockTransactionItem,
 )
-from app.modules.suppliers.models import SupplierDebt
+from app.modules.setups.models import SupplierDebt
 from app.shared.audit.service import record_audit
 
 _MASK = "********"
@@ -72,7 +71,7 @@ def build_app_info(groups: dict[str, dict[str, object]]) -> dict:
         "applicationName": name,
         "shortName": name,
         "businessName": name,
-        "description": "",
+        "description": _str(shop.get("description")),
         "supportEmail": _str(shop.get("email")),
         "supportPhone": _str(shop.get("phone")),
         "website": "",
@@ -98,6 +97,7 @@ async def update_app_info(
         "supportEmail": "email",
         "supportPhone": "phone",
         "address": "address",
+        "description": "description",
     }
     for source, target in field_map.items():
         value = payload.get(source)
@@ -121,7 +121,7 @@ async def clear_transactions(service: AdministrationService, *, actor: Any) -> d
     """Delete all sale + purchase history and zero every product's stock.
 
     Removes sales, sale returns, purchases, purchase returns, stock movements,
-    payments, customer/supplier debts and delivery notes; master data (products,
+    payments and customer/supplier debts; master data (products,
     customers, suppliers, categories, settings) and document sequences are kept.
     """
     session = service.session
@@ -131,9 +131,6 @@ async def clear_transactions(service: AdministrationService, *, actor: Any) -> d
         SaleReturn,
         SaleItem,
         Sale,
-        DeliveryNoteItem,
-        DeliveryNoteSale,
-        DeliveryNote,
         Payment,
         CustomerDebt,
         SupplierDebt,

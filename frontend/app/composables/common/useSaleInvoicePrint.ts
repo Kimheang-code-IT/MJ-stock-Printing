@@ -1,55 +1,59 @@
 import type { PrintPaperSize } from '~/utils/print/html'
-import { printSaleInvoice, saleReceiptPrintInput, type SaleInvoicePrintInput } from '~/utils/print/invoice'
+import {
+  printSaleInvoice,
+  saleReceiptPrintInput,
+  type SaleInvoicePrintInput,
+} from '~/utils/print/invoice'
 import { usePosCommands, useSettingsRepositories } from '~/repositories/index'
 import { apiErrorMessage, isApiErrorHandled } from '~/utils/api/errors'
+import { useInvoiceExchangeRate } from '~/composables/common/useInvoiceExchangeRate'
 
 /**
- * Shared "print sale invoice" flow for list screens (Sales Report, customer
- * history): a print action opens the A4/A5 chooser for one sale, then the
- * stored receipt snapshot is rendered and printed — in the sale's OWN
- * currency/rate, never re-converted at the shop's live rate.
+ * Shared "print sale invoice" for list screens (Sales Report, customer
+ * history) and the AR debt-payment flow: load the stored receipt snapshot and
+ * hand it straight to the browser print dialog on A4 (the only paper size) —
+ * no chooser, no preview. The document always renders in the sale's OWN
+ * currency/rate via the ONE shared invoice template.
  */
 export function useSaleInvoicePrint() {
   const posCommands = usePosCommands()
   const { appInfo } = useSettingsRepositories()
   const { t } = useI18n()
   const toast = useToast()
+  const invoiceExchangeRate = useInvoiceExchangeRate()
 
-  /** A4/A5 chooser visibility. */
-  const open = ref(false)
-  /** True while the receipt is fetched + printed — blocks duplicate picks. */
+  /** True while the receipt is fetched / printed — blocks duplicate prints. */
   const busy = ref(false)
-  const saleId = ref('')
 
-  /** Open the paper-size chooser for one sale row. */
-  function request(id: unknown) {
-    const value = String(id ?? '').trim()
-    if (!value) return
-    saleId.value = value
-    open.value = true
+  /** Receipt snapshot + shop branding → the shared invoice print input. */
+  async function buildReceiptInput(targetSaleId: string): Promise<SaleInvoicePrintInput> {
+    const [receipt, info] = await Promise.all([
+      posCommands.getSaleReceipt(targetSaleId),
+      appInfo.get().catch(() => null),
+    ])
+    const shopName = String(info?.businessName || info?.applicationName || '').trim() || 'MJ Printing'
+    const input: SaleInvoicePrintInput = saleReceiptPrintInput(receipt, shopName)
+    if (info) {
+      input.logoUrl = String(info.branding?.mainLogoUrl || '').trim() || undefined
+      input.businessName = shopName
+      input.businessDescription = String(info.description || '').trim() || undefined
+      input.businessAddress = String(info.address || '').trim() || undefined
+      input.businessPhone = String(info.supportPhone || '').trim() || undefined
+    }
+    return input
   }
 
-  function cancel() {
-    open.value = false
-    saleId.value = ''
-  }
-
-  /** Print the requested sale on the chosen paper size. */
-  async function confirm(size: PrintPaperSize) {
-    if (!saleId.value || busy.value) return
+  /** Print one sale's invoice directly by id (A4, browser print dialog). */
+  async function printSaleById(targetSaleId: string, size: PrintPaperSize = 'A4') {
+    const value = String(targetSaleId ?? '').trim()
+    if (!value || busy.value) return
     busy.value = true
     try {
-      const [receipt, info] = await Promise.all([
-        posCommands.getSaleReceipt(saleId.value),
-        appInfo.get().catch(() => null),
-      ])
-      const shopName = String(info?.businessName || info?.applicationName || '').trim() || 'MJ Printing'
-      const input: SaleInvoicePrintInput = saleReceiptPrintInput(receipt, shopName)
-      if (info) {
-        input.logoUrl = String(info.branding?.mainLogoUrl || '').trim() || undefined
-        input.businessName = shopName
-        input.businessAddress = String(info.address || '').trim() || undefined
-        input.businessPhone = String(info.supportPhone || '').trim() || undefined
+      const input = await buildReceiptInput(value)
+      if (input.currency === 'USD') {
+        const rate = await invoiceExchangeRate(input.exchangeRate)
+        if (!rate) return
+        input.exchangeRate = rate
       }
       await printSaleInvoice(input, size)
     }
@@ -64,10 +68,11 @@ export function useSaleInvoicePrint() {
     }
     finally {
       busy.value = false
-      open.value = false
-      saleId.value = ''
     }
   }
 
-  return { open, busy, request, confirm, cancel }
+  return {
+    busy,
+    printSaleById,
+  }
 }

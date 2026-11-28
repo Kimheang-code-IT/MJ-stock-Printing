@@ -15,10 +15,13 @@ from app.modules.auth.models import User
 from app.modules.stock.schemas import (
     ProductCreate,
     ProductUpdate,
+    PurchaseCancelRequest,
     PurchaseReturnRequest,
+    ReturnReversalRequest,
     QuickStockOperationRequest,
     StockAdjustmentRequest,
     StockDamageRequest,
+    StockInConfirmRequest,
     StockInRequest,
     StockInUpdateRequest,
 )
@@ -63,7 +66,7 @@ async def create_product(
     actor: User = Depends(require_permission("product.create")),
 ) -> dict:
     service = ProductService(db)
-    return envelope(await service.create(payload))
+    return envelope(await service.create(payload, actor=actor))
 
 
 @products_router.get("/products/{product_id}")
@@ -136,7 +139,7 @@ async def list_stock_operations(
     """Stock operation documents (Stock In / purchase list read model)."""
     from sqlalchemy import select
 
-    from app.modules.suppliers.models import Supplier
+    from app.modules.setups.models import Supplier
 
     service = StockOperationService(db)
     transactions, total = await service.list_operations(
@@ -211,6 +214,62 @@ async def update_stock_in(
     return envelope(result)
 
 
+# ------------------------------------------------- purchase draft lifecycle
+
+
+@router.post("/in/drafts", status_code=http_status.HTTP_201_CREATED)
+async def save_purchase_draft(
+    payload: StockInRequest,
+    db: AsyncSession = Depends(get_db_session),
+    actor: User = Depends(require_permission("stock.in")),
+) -> dict:
+    """Save a DRAFT purchase: header + lines only (no stock, no payment, no AP)."""
+    service = StockOperationService(db)
+    return envelope(await service.save_draft(payload, actor=actor))
+
+
+@router.patch("/in/{stock_transaction_id}/draft")
+async def update_purchase_draft(
+    stock_transaction_id: UUID,
+    payload: StockInUpdateRequest,
+    db: AsyncSession = Depends(get_db_session),
+    actor: User = Depends(require_permission("stock.in")),
+) -> dict:
+    """Edit a DRAFT purchase in place (never a confirmed document)."""
+    service = StockOperationService(db)
+    return envelope(await service.update_draft(stock_transaction_id, payload, actor=actor))
+
+
+@router.post("/in/{stock_transaction_id}/confirm")
+async def confirm_purchase_draft(
+    stock_transaction_id: UUID,
+    payload: StockInConfirmRequest | None = None,
+    db: AsyncSession = Depends(get_db_session),
+    actor: User = Depends(require_permission("stock.in")),
+) -> dict:
+    """Confirm a DRAFT purchase exactly once (idempotent, atomic posting)."""
+    service = StockOperationService(db)
+    return envelope(
+        await service.confirm_draft(
+            stock_transaction_id, payload or StockInConfirmRequest(), actor=actor
+        )
+    )
+
+
+@router.post("/in/{stock_transaction_id}/cancel")
+async def cancel_purchase_draft(
+    stock_transaction_id: UUID,
+    payload: PurchaseCancelRequest,
+    db: AsyncSession = Depends(get_db_session),
+    actor: User = Depends(require_permission("stock.in")),
+) -> dict:
+    """Cancel a DRAFT purchase with a mandatory reason (audited)."""
+    service = StockOperationService(db)
+    return envelope(
+        await service.cancel_draft(stock_transaction_id, reason=payload.reason, actor=actor)
+    )
+
+
 @router.post("/in/{stock_transaction_id}/return", status_code=http_status.HTTP_201_CREATED)
 async def purchase_return(
     stock_transaction_id: UUID,
@@ -224,6 +283,25 @@ async def purchase_return(
     service = StockOperationService(db)
     result = await service.purchase_return(stock_transaction_id, payload, actor=actor)
     return envelope(result.model_dump())
+
+
+@router.post("/purchase-returns/{return_id}/reverse", status_code=http_status.HTTP_200_OK)
+async def reverse_purchase_return(
+    return_id: UUID,
+    payload: ReturnReversalRequest,
+    db: AsyncSession = Depends(get_db_session),
+    actor: User = Depends(require_permission("stock.return_reverse")),
+) -> dict:
+    """Reverse Back a recorded purchase return: stock-in returned quantities,
+    stock, supplier debt and any supplier credit are restored; the PRT-
+    document stays in history."""
+    service = StockOperationService(db)
+    result = await service.reverse_purchase_return(return_id, payload, actor=actor)
+    return {
+        "id": str(result.id),
+        "return_no": result.return_no,
+        "reversed_at": result.reversed_at.isoformat() if result.reversed_at else None,
+    }
 
 
 @router.post("/adjust", status_code=http_status.HTTP_201_CREATED)
@@ -281,6 +359,7 @@ async def product_history(
     product_id: UUID,
     params: ListParams = Depends(list_params),
     type: str = Query(default="all", pattern="^(stock_in|stock_out|damage|all)$"),
+    hide_returns: bool = Query(default=False),
     db: AsyncSession = Depends(get_db_session),
     actor: User = Depends(require_permission("stock.view")),
 ) -> dict:
@@ -299,6 +378,7 @@ async def product_history(
         db,
         product_id=product_id,
         kind=type,
+        hide_returns=hide_returns,
         start=params.start_date,
         end=params.end_date,
         page=params.page,

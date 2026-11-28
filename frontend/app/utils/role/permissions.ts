@@ -6,19 +6,19 @@ import type { AppRolePermissionRow } from '~/types/mj/entities'
  * `GET /admin/permissions` is authoritative: the matrix only ever stores and
  * sends the exact `module.action` codes that the backend exposes here.
  *
- * Rows are **pages/modules** (Products, Stock Movements, each Report, …) and
+ * Rows are **pages/modules** (Products, each Report, …) and
  * columns are semantic actions (View, Create, Stock In, …). One backend code
- * may back more than one page cell (e.g. `stock.view` gates both the Products
- * and the Stock Movements pages), so the matrix keeps a single granted-code set
+ * may back more than one page cell (e.g. `stock.view` gates Products and
+ * some report pages), so the matrix keeps a single granted-code set
  * and derives every cell from it instead of storing per-row state.
  */
 export type MatrixGroupId =
   | 'dashboard'
   | 'stock'
   | 'pos'
-  | 'delivery'
   | 'setup'
   | 'reports'
+  | 'finance'
   | 'administration'
 
 export interface MatrixGroupDefinition {
@@ -31,9 +31,9 @@ export const MATRIX_GROUPS: readonly MatrixGroupDefinition[] = [
   { id: 'dashboard', labelKey: 'core.rolePermissions.groups.dashboard' },
   { id: 'stock', labelKey: 'core.rolePermissions.groups.stock' },
   { id: 'pos', labelKey: 'core.rolePermissions.groups.pos' },
-  { id: 'delivery', labelKey: 'core.rolePermissions.groups.delivery' },
   { id: 'setup', labelKey: 'core.rolePermissions.groups.setup' },
   { id: 'reports', labelKey: 'core.rolePermissions.groups.reports' },
+  { id: 'finance', labelKey: 'core.rolePermissions.groups.finance' },
   { id: 'administration', labelKey: 'core.rolePermissions.groups.administration' },
 ] as const
 
@@ -90,13 +90,8 @@ export const PERMISSION_MATRIX_PAGES: readonly MatrixPageDefinition[] = [
       a('stock_in', 'stock.in'),
       a('adjust', 'stock.adjust'),
       a('damage', 'stock.damage'),
+      a('reverse_return', 'stock.return_reverse'),
     ],
-  },
-  {
-    value: 'stock_movements',
-    labelKey: 'app.pages.stockMovements',
-    group: 'stock',
-    actions: [a('view', 'stock.view')],
   },
   {
     value: 'pos',
@@ -106,23 +101,12 @@ export const PERMISSION_MATRIX_PAGES: readonly MatrixPageDefinition[] = [
       a('checkout', 'pos.access'),
       a('debt_sale', 'pos.debt_sale'),
       a('print_invoice', 'pos.print'),
-    ],
-  },
-  {
-    value: 'delivery',
-    labelKey: 'app.nav.deliveryNotes',
-    group: 'delivery',
-    actions: [
-      a('view', 'delivery.view'),
-      a('create', 'delivery.create'),
-      a('update', 'delivery.update'),
-      a('confirm', 'delivery.confirm'),
-      a('deliver', 'delivery.deliver'),
-      a('cancel', 'delivery.cancel'),
+      a('reverse_return', 'pos.return_reverse'),
     ],
   },
   { value: 'categories', labelKey: 'app.nav.categories', group: 'setup', actions: crud('category') },
   { value: 'brands', labelKey: 'app.nav.brands', group: 'setup', actions: crud('brand') },
+  { value: 'uoms', labelKey: 'app.nav.uoms', group: 'setup', actions: crud('uom') },
   {
     value: 'suppliers',
     labelKey: 'app.nav.suppliers',
@@ -149,20 +133,32 @@ export const PERMISSION_MATRIX_PAGES: readonly MatrixPageDefinition[] = [
   },
   {
     value: 'customer_debt_report',
-    labelKey: 'app.pages.customerDebtReport',
-    group: 'reports',
+    labelKey: 'app.finance.receivables',
+    group: 'finance',
     actions: [a('view', 'report.customer_debt'), a('pay_debt', 'customer.debt.pay')],
   },
   {
     value: 'supplier_debt_report',
-    labelKey: 'app.pages.supplierDebtReport',
-    group: 'reports',
+    labelKey: 'app.finance.payables',
+    group: 'finance',
     actions: [a('view', 'report.supplier_debt'), a('pay_debt', 'supplier.debt.pay')],
   },
   {
+    value: 'payments',
+    labelKey: 'app.finance.payments',
+    group: 'finance',
+    actions: [a('view', 'report.finance'), a('reverse', 'payment.reverse')],
+  },
+  {
+    value: 'accounting_period_report',
+    labelKey: 'app.finance.periods',
+    group: 'finance',
+    actions: [a('view', 'report.finance'), a('create', 'accounting_period.create')],
+  },
+  {
     value: 'finance_report',
-    labelKey: 'app.pages.financeReport',
-    group: 'reports',
+    labelKey: 'app.finance.reports',
+    group: 'finance',
     actions: [a('view', 'report.finance'), a('create_expense', 'expense.create')],
   },
   { value: 'users', labelKey: 'app.pages.users', group: 'administration', actions: crud('user') },
@@ -196,7 +192,6 @@ export const ACTION_COLUMN_ORDER: readonly string[] = [
   'stock_in',
   'adjust',
   'damage',
-  'expire',
   'checkout',
   'debt_sale',
   'print_invoice',
@@ -204,6 +199,7 @@ export const ACTION_COLUMN_ORDER: readonly string[] = [
   'deliver',
   'cancel',
   'pay_debt',
+  'reverse',
   'create_expense',
   'run',
   'restore',
@@ -215,13 +211,15 @@ const MODULE_GROUP: Record<string, MatrixGroupId> = {
   stock: 'stock',
   product: 'stock',
   pos: 'pos',
-  delivery: 'delivery',
   category: 'setup',
   brand: 'setup',
+  uom: 'setup',
   supplier: 'setup',
   customer: 'setup',
   report: 'reports',
-  expense: 'reports',
+  expense: 'finance',
+  payment: 'finance',
+  accounting_period: 'finance',
   user: 'administration',
   role: 'administration',
   sequence: 'administration',
@@ -422,7 +420,7 @@ export function permissionCountForRows(rows: readonly AppRolePermissionRow[] | n
 
 /**
  * Flat backend codes → matrix rows. A code is projected onto every page cell
- * that backs it (e.g. `stock.view` onto Products **and** Stock Movements), so
+ * that backs it (e.g. `stock.view` onto Products), so
  * shared permissions stay in sync across rows.
  */
 export function flatKeysToPermissionRows(keys: readonly string[]): AppRolePermissionRow[] {

@@ -53,21 +53,35 @@ function triggerDownload(blob: Blob, filename: string) {
 }
 
 export async function downloadTableExport(input: ExportTableInput): Promise<void> {
+  return downloadExport(ApiEndpoints.EXPORT_TABLE, input, `${input.title}.${input.format}`)
+}
+
+export type SystemReportScope = 'all' | 'sales' | 'purchases' | 'receivables' | 'payables' | 'payments' | 'expenses' | 'inventory' | 'customer' | 'supplier'
+
+export interface SystemExportInput {
+  scope: SystemReportScope
+  format: 'xlsx' | 'pdf'
+  period_id?: string
+  start_date?: string
+  end_date?: string
+  customer_id?: string
+  supplier_id?: string
+}
+
+export async function downloadSystemExport(input: SystemExportInput): Promise<void> {
+  return downloadExport('/api/v1/export/system', input, `reports.${input.format === 'pdf' ? 'zip' : 'xlsx'}`)
+}
+
+async function downloadExport(endpoint: string, input: ExportTableInput | SystemExportInput, fallback: string): Promise<void> {
   const token = getAccessToken()
-  const response = await fetch(`${exportBaseUrl()}${ApiEndpoints.EXPORT_TABLE}`, {
+  const response = await fetch(`${exportBaseUrl()}${endpoint}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/octet-stream',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({
-      title: input.title,
-      format: input.format,
-      subtitle: input.subtitle ?? null,
-      columns: input.columns,
-      rows: input.rows,
-    }),
+    body: JSON.stringify(input),
   })
 
   if (!response.ok) {
@@ -85,6 +99,6 @@ export async function downloadTableExport(input: ExportTableInput): Promise<void
   const blob = await response.blob()
   triggerDownload(
     blob,
-    filenameFromDisposition(response.headers.get('content-disposition'), `${input.title}.${input.format}`),
+    filenameFromDisposition(response.headers.get('content-disposition'), fallback),
   )
 }

@@ -1,5 +1,4 @@
 import type { AppRecord } from '~/config/admin-seed'
-import type { DeliveryStatus } from '~/utils/delivery/notes'
 import { createId, dateOnly, daysAgo } from './seed'
 
 /**
@@ -56,27 +55,25 @@ type ProductSeed = {
   price: number
   qty: number
   brandId?: string
-  /** When set, product tracks expiry and list shows this nearest lot date. */
-  expiryDate?: string
 }
 
 const productSeeds: ProductSeed[] = [
-  { name: 'Coca-Cola 350ml', categoryId: 'cat1', cost: 0.5, price: 0.8, qty: 240, brandId: 'br1', expiryDate: '2027-03-15' },
-  { name: 'Sprite 350ml', categoryId: 'cat1', cost: 0.5, price: 0.8, qty: 180, brandId: 'br1', expiryDate: '2027-02-28' },
-  { name: 'Water 1.5L', categoryId: 'cat1', cost: 0.3, price: 0.6, qty: 500, expiryDate: '2028-01-10' },
-  { name: 'Energy Drink 250ml', categoryId: 'cat1', cost: 0.9, price: 1.5, qty: 96, expiryDate: '2026-11-30' },
-  { name: 'Instant Noodles 60g', categoryId: 'cat2', cost: 0.45, price: 0.75, qty: 320, brandId: 'br2', expiryDate: '2026-12-20' },
-  { name: 'Salted Chips 90g', categoryId: 'cat2', cost: 0.7, price: 1.2, qty: 140, expiryDate: '2026-10-05' },
-  { name: 'Butter Cookies 200g', categoryId: 'cat2', cost: 1.1, price: 1.8, qty: 60, expiryDate: '2026-09-18' },
+  { name: 'Coca-Cola 350ml', categoryId: 'cat1', cost: 0.5, price: 0.8, qty: 240, brandId: 'br1' },
+  { name: 'Sprite 350ml', categoryId: 'cat1', cost: 0.5, price: 0.8, qty: 180, brandId: 'br1' },
+  { name: 'Water 1.5L', categoryId: 'cat1', cost: 0.3, price: 0.6, qty: 500 },
+  { name: 'Energy Drink 250ml', categoryId: 'cat1', cost: 0.9, price: 1.5, qty: 96 },
+  { name: 'Instant Noodles 60g', categoryId: 'cat2', cost: 0.45, price: 0.75, qty: 320, brandId: 'br2' },
+  { name: 'Salted Chips 90g', categoryId: 'cat2', cost: 0.7, price: 1.2, qty: 140 },
+  { name: 'Butter Cookies 200g', categoryId: 'cat2', cost: 1.1, price: 1.8, qty: 60 },
   { name: 'Dish Soap 500ml', categoryId: 'cat3', cost: 1.2, price: 2.0, qty: 80, brandId: 'br3' },
   { name: 'Laundry Powder 1kg', categoryId: 'cat3', cost: 2.4, price: 3.5, qty: 55 },
   { name: 'Trash Bags 20pcs', categoryId: 'cat3', cost: 0.9, price: 1.4, qty: 110 },
-  { name: 'Soap Bar 120g', categoryId: 'cat4', cost: 0.55, price: 0.95, qty: 200, brandId: 'br4', expiryDate: '2027-06-01' },
-  { name: 'Shampoo 400ml', categoryId: 'cat4', cost: 1.8, price: 2.9, qty: 72, expiryDate: '2027-08-15' },
-  { name: 'Toothpaste 150g', categoryId: 'cat4', cost: 1.0, price: 1.7, qty: 130, expiryDate: '2027-04-22' },
-  { name: 'Fresh Milk 1L', categoryId: 'cat5', cost: 1.3, price: 1.9, qty: 40, brandId: 'br5', expiryDate: '2026-09-12' },
-  { name: 'Yogurt Cup 100g', categoryId: 'cat5', cost: 0.5, price: 0.9, qty: 8, expiryDate: '2026-09-08' },
-  { name: 'Cheese Slices 10pcs', categoryId: 'cat5', cost: 1.5, price: 2.4, qty: 25, expiryDate: '2026-09-25' },
+  { name: 'Soap Bar 120g', categoryId: 'cat4', cost: 0.55, price: 0.95, qty: 200, brandId: 'br4' },
+  { name: 'Shampoo 400ml', categoryId: 'cat4', cost: 1.8, price: 2.9, qty: 72 },
+  { name: 'Toothpaste 150g', categoryId: 'cat4', cost: 1.0, price: 1.7, qty: 130 },
+  { name: 'Fresh Milk 1L', categoryId: 'cat5', cost: 1.3, price: 1.9, qty: 40, brandId: 'br5' },
+  { name: 'Yogurt Cup 100g', categoryId: 'cat5', cost: 0.5, price: 0.9, qty: 8 },
+  { name: 'Cheese Slices 10pcs', categoryId: 'cat5', cost: 1.5, price: 2.4, qty: 25 },
   { name: 'Ballpoint Pen', categoryId: 'cat6', cost: 0.2, price: 0.4, qty: 400, brandId: 'br6' },
 ]
 
@@ -97,14 +94,6 @@ export const products: AppRecord[] = productSeeds.map((seed, i) => {
     costPrice: seed.cost,
     salePrice: seed.price,
     quantity: seed.qty,
-    expiryTracking: Boolean(seed.expiryDate),
-    // Batch/expiry toggles (spec §5.9 Stock Costing): expiry implies batch.
-    trackBatch: Boolean(seed.expiryDate),
-    trackExpiry: Boolean(seed.expiryDate),
-    // FIFO costing option (off by default - weighted average cost).
-    fifo: false,
-    // Nearest lot expiry for the Stock list column (blank when not tracked).
-    expiryDate: seed.expiryDate ?? null,
     // Most products have an image; leave a few null so the placeholder path stays verifiable.
     imageUrl: i % 8 === 7 ? null : `https://picsum.photos/seed/${id}/480/360`,
     status: seed.qty <= 10 ? 'Low Stock' : 'Active',
@@ -201,9 +190,8 @@ export const saleReturns: AppRecord[] = sales.slice(0, 4).map((sale, i) => {
 
 export const stockIns: AppRecord[] = Array.from({ length: 14 }, (_, i) => {
   const supplier = suppliers[i % 3]!
-  const items: AppRecord[] = saleItems(i * 5 + 2, ((i % 2) + 1) + 1).map((item, lineIdx) => {
+  const items: AppRecord[] = saleItems(i * 5 + 2, ((i % 2) + 1) + 1).map((item) => {
     const product = productById(String(item.productId))
-    const purchaseNo = `PIN-${String(80 + i).padStart(5, '0')}`
     // Purchase volume looks real: roughly half the product's stock level per
     // document, so 30 days of POS sales never drive the balance negative.
     const baseQty = Math.max(40, Math.ceil(Number(product?.quantity ?? 0) * 0.5))
@@ -212,14 +200,6 @@ export const stockIns: AppRecord[] = Array.from({ length: 14 }, (_, i) => {
       // Purchases are costed at the product cost price.
       price: Number(product?.costPrice ?? item.price),
       quantity: baseQty,
-      // Batch traceability (spec §17): purchase lines carry the lot they
-      // receive into — same identity the movement ledger stamps.
-      ...(product?.trackBatch === true
-        ? {
-            batchNo: `B-${purchaseNo.replace(/\D/g, '')}-${lineIdx + 1}`,
-            expiryDate: String(product?.expiryDate || ''),
-          }
-        : {}),
     }
   })
   const total = Math.round(items.reduce((sum, item) => sum + Number(item.price) * Number(item.quantity), 0) * 100) / 100
@@ -256,27 +236,17 @@ export const purchaseReturns: AppRecord[] = stockIns.slice(0, 3).map((purchase, 
     supplier: String(purchase.supplier || ''),
     itemCount: items.length,
     refundAmount: refund,
-    debtReduction: Number(purchase.remaining) > 0 ? refund : 0,
-    creditAmount: Number(purchase.remaining) > 0 ? 0 : refund,
-    reason: pick(['Damaged in transit', 'Wrong specification', 'Near expiry stock'], i),
+    reason: pick(['Damaged in transit', 'Wrong specification', 'Unsellable stock'], i),
     user: String(purchase.user || '—'),
   }
 })
 
 /**
- * Immutable movement ledger (spec: every change creates one movement row per
- * touched batch). Built chronologically so per-product running balances and
- * FEFO lot allocation stay deterministic:
- * - Stock In receives into named lots (batch-tracked products).
- * - Sale lines allocate earliest-expiry lots first (FEFO, backend mirror) —
- *   one movement row per consumed lot.
- * - Damage / Expiry drain the named lot; returns and adjustments complete
- *   the ledger.
+ * Immutable movement ledger (spec: every stock change creates one movement
+ * row). Built chronologically so per-product running balances stay
+ * deterministic; sales, damage, returns and adjustments move the aggregate.
  */
 function buildStockMovements(): AppRecord[] {
-  interface Lot { batchNo: string, expiryDate: string, remaining: number }
-  const lotsByProduct = new Map<string, Lot[]>()
-
   const movementRow = (row: Omit<AppRecord, 'id'>): AppRecord => ({ id: createId('mv'), ...row })
 
   const baseRow = (productId: string, date: string, createdAt: string) => {
@@ -289,11 +259,11 @@ function buildStockMovements(): AppRecord[] {
     }
   }
 
-  // 1) Stock In — receive into named lots (chronological, oldest first).
+  // 1) Stock In (chronological, oldest first).
   const rows: AppRecord[] = []
   for (const purchase of stockIns) {
     (purchase.items as AppRecord[]).forEach((item) => {
-      const row = movementRow({
+      rows.push(movementRow({
         ...baseRow(String(item.productId), String(purchase.date), String(purchase.createdAt)),
         type: 'Stock In',
         quantity: Number(item.quantity),
@@ -302,71 +272,32 @@ function buildStockMovements(): AppRecord[] {
         documentNo: String(purchase.purchaseNo),
         user: String(purchase.user || '—'),
         note: '',
-      })
-      const lotNo = String(item.batchNo ?? '')
-      if (lotNo) {
-        row.batchNo = lotNo
-        row.expiryDate = String(item.expiryDate ?? '')
-        const lots = lotsByProduct.get(String(item.productId)) ?? []
-        lots.push({ batchNo: lotNo, expiryDate: String(item.expiryDate ?? ''), remaining: Number(item.quantity) })
-        lotsByProduct.set(String(item.productId), lots)
-      }
-      rows.push(row)
+      }))
     })
   }
 
-  // FEFO allocation: earliest expiry first (ties → first received).
-  function allocate(productId: string, qty: number): Array<{ lot: Lot, take: number }> {
-    const lots = [...(lotsByProduct.get(productId) ?? [])]
-      .filter(lot => lot.remaining > 0)
-      .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))
-    const taken: Array<{ lot: Lot, take: number }> = []
-    let need = qty
-    for (const lot of lots) {
-      if (need <= 0) break
-      const take = Math.min(lot.remaining, need)
-      lot.remaining -= take
-      need -= take
-      taken.push({ lot, take })
-    }
-    return taken
-  }
-
-  // 2) Sales — FEFO out of the lots; one movement row per consumed lot.
+  // 2) Sales — aggregate movements.
   for (const sale of sales) {
     for (const item of (sale.items as AppRecord[])) {
       const baseQty = Math.round(Number(item.quantity) * 100) / 100
       const unitPriceBase = Math.round(Number(item.price ?? 0) * 100) / 100
-      const common = {
+      rows.push(movementRow({
         ...baseRow(String(item.productId), String(sale.date), String(sale.createdAt)),
         type: 'Sale',
+        quantity: -baseQty,
         unitPrice: unitPriceBase,
         reference: String(sale.saleNo),
         documentNo: String(sale.saleNo),
         user: String(sale.cashier || '—'),
         note: 'POS sale',
-      }
-      if (productById(String(item.productId))?.trackBatch === true) {
-        const taken = allocate(String(item.productId), baseQty)
-        let residual = baseQty
-        for (const { lot, take } of taken) {
-          residual -= take
-          rows.push(movementRow({ ...common, quantity: -take, batchNo: lot.batchNo, expiryDate: lot.expiryDate }))
-        }
-        if (residual > 0) rows.push(movementRow({ ...common, quantity: -residual }))
-      }
-      else {
-        rows.push(movementRow({ ...common, quantity: -baseQty }))
-      }
+      }))
     }
   }
 
-  // 3) Damage / Expiry — drain the earliest lot with stock (spec §13/§14).
-  const stockOps: Array<{ productId: string, type: 'Damage' | 'Expiry' | 'Adjustment', qty: number, reference: string, user: string, note: string, daysAgo: number }> = [
+  // 3) Damage / adjustments.
+  const stockOps: Array<{ productId: string, type: 'Damage' | 'Adjustment', qty: number, reference: string, user: string, note: string, daysAgo: number }> = [
     { productId: 'prd15', type: 'Damage', qty: 6, reference: 'ADJ-00015', user: 'Dara Kim', note: 'Broken during transport', daysAgo: 2 },
-    { productId: 'prd14', type: 'Expiry', qty: 10, reference: 'ADJ-00014', user: 'Sokha Chan', note: 'Expired stock removal', daysAgo: 5 },
     { productId: 'prd4', type: 'Damage', qty: 5, reference: 'ADJ-00016', user: 'Dara Kim', note: 'Dented cans removed', daysAgo: 7 },
-    { productId: 'prd16', type: 'Expiry', qty: 4, reference: 'ADJ-00017', user: 'Sokha Chan', note: 'Past expiry date', daysAgo: 3 },
     { productId: 'prd1', type: 'Adjustment', qty: 4, reference: 'ADJ-00013', user: 'Dara Kim', note: 'Stock count correction', daysAgo: 9 },
     { productId: 'prd2', type: 'Adjustment', qty: -3, reference: 'ADJ-00012', user: 'Sokha Chan', note: 'Stock count correction', daysAgo: 11 },
   ]
@@ -377,7 +308,7 @@ function buildStockMovements(): AppRecord[] {
     const label = op.type === 'Adjustment'
       ? (signed >= 0 ? 'Adjustment Increase' : 'Adjustment Decrease')
       : op.type
-    const common = {
+    rows.push(movementRow({
       ...baseRow(op.productId, dateOnly(op.daysAgo), when),
       type: label,
       quantity: signed,
@@ -386,19 +317,8 @@ function buildStockMovements(): AppRecord[] {
       documentNo: op.reference,
       user: op.user,
       note: op.note,
-    }
-    if (op.type !== 'Adjustment' && product.trackBatch === true) {
-      const taken = allocate(op.productId, op.qty)
-      for (const { lot, take } of taken) {
-        rows.push(movementRow({ ...common, quantity: -take, batchNo: lot.batchNo, expiryDate: lot.expiryDate }))
-      }
-    }
-    else {
-      rows.push(movementRow(common))
-    }
+    }))
   }
-
-  // 4) Returns (restock / return-to-supplier — display rows, unbatched).
   for (const ret of saleReturns) {
     if (Number(ret.restockedQuantity) <= 0) continue
     const sale = sales.find(row => String(row.id) === String(ret.saleId))
@@ -451,88 +371,6 @@ function buildStockMovements(): AppRecord[] {
 }
 
 export const stockMovements: AppRecord[] = buildStockMovements()
-
-/* ------------------------------------------------------------------ */
-/* Delivery notes (fulfillment of sold products — no stock impact)     */
-/* ------------------------------------------------------------------ */
-
-interface DeliveryNoteSeed {
-  status: DeliveryStatus
-  /** Sale picked as Nth from the end of the seeded sales (0 = newest). */
-  saleFromEnd: number
-  /** [sale item index, qty to deliver] pairs. */
-  lines: Array<[number, number]>
-  scheduledInDays: number
-  driverName?: string
-  vehicleNo?: string
-  note?: string
-  cancelReason?: string
-  createdDaysAgo: number
-}
-
-const deliveryNoteSeeds: DeliveryNoteSeed[] = [
-  { status: 'Delivered', saleFromEnd: 5, lines: [[0, 2]], scheduledInDays: -3, driverName: 'Vannak Ouk', vehicleNo: 'Moto 1AB-1234', createdDaysAgo: 5 },
-  { status: 'Cancelled', saleFromEnd: 4, lines: [[0, 1]], scheduledInDays: -1, note: 'Customer picked up at the shop instead.', cancelReason: 'Customer cancelled the delivery request.', createdDaysAgo: 4 },
-  { status: 'Confirmed', saleFromEnd: 3, lines: [[0, 1]], scheduledInDays: 1, driverName: 'Vannak Ouk', createdDaysAgo: 2 },
-  { status: 'Out for Delivery', saleFromEnd: 2, lines: [[0, 3]], scheduledInDays: 0, driverName: 'Dara Kim', vehicleNo: 'Tuk-tuk 2CD-5678', createdDaysAgo: 2 },
-  { status: 'Delivered', saleFromEnd: 1, lines: [[1, 1]], scheduledInDays: -1, driverName: 'Vannak Ouk', createdDaysAgo: 2 },
-  { status: 'Draft', saleFromEnd: 0, lines: [[0, 1]], scheduledInDays: 2, note: 'Call customer before dispatch.', createdDaysAgo: 1 },
-  { status: 'Confirmed', saleFromEnd: 1, lines: [[0, 2]], scheduledInDays: 3, driverName: 'Sreymom Lim', note: 'Second trip for the remaining boxes.', createdDaysAgo: 1 },
-]
-
-function buildDeliveryNotes(): AppRecord[] {
-  const rows: AppRecord[] = []
-  deliveryNoteSeeds.forEach((seed, i) => {
-    const sale = sales[sales.length - 1 - seed.saleFromEnd]!
-    const items = Array.isArray(sale.items) ? sale.items as AppRecord[] : []
-    const customer = customers.find(row => row.id === sale.customerId)
-    const lines = seed.lines
-      .map(([itemIndex, qty]): AppRecord | null => {
-        const item = items[itemIndex]
-        if (!item) return null
-        return {
-          id: createId('dline'),
-          saleItemId: String(item.id),
-          productId: String(item.productId),
-          product: String(item.name),
-          qtyOrdered: Number(item.quantity || 0),
-          // Never deliver more than the sale line's remaining quantity.
-          qtyToDeliver: Math.min(qty, Number(item.quantity || 0)),
-          qtyDelivered: seed.status === 'Delivered' ? Math.min(qty, Number(item.quantity || 0)) : 0,
-        }
-      })
-      .filter((line): line is AppRecord => Boolean(line))
-    if (!lines.length) return
-    const delivered = seed.status === 'Delivered'
-    rows.push({
-      id: `dn${i + 1}`,
-      deliveryNo: `DN-${String(i + 1).padStart(6, '0')}`,
-      saleId: String(sale.id),
-      saleNo: String(sale.saleNo),
-      invoiceNo: String(sale.invoiceNo || sale.saleNo),
-      customerId: sale.customerId ? String(sale.customerId) : null,
-      customer: String(sale.customer || 'Walk-in customer'),
-      deliveryName: customer?.name ? String(customer.name) : String(sale.customer || 'Walk-in customer'),
-      deliveryPhone: customer?.phone ? String(customer.phone) : '—',
-      deliveryAddress: customer?.address ? String(customer.address) : '',
-      scheduledDate: dateOnly(seed.scheduledInDays),
-      deliveredAt: delivered ? daysAgo(Math.max(0, -seed.scheduledInDays)) : null,
-      status: seed.status,
-      driverName: seed.driverName ?? null,
-      vehicleNo: seed.vehicleNo ?? null,
-      note: seed.note ?? null,
-      cancelReason: seed.cancelReason ?? null,
-      items: lines,
-      itemCount: lines.length,
-      createdBy: 'Sokha Chan',
-      createdAt: daysAgo(seed.createdDaysAgo),
-      updatedAt: daysAgo(Math.max(0, seed.createdDaysAgo - 1)),
-    })
-  })
-  return rows
-}
-
-export const deliveryNotes: AppRecord[] = buildDeliveryNotes()
 
 export const customerDebtPayments: AppRecord[] = [
   { id: 'cdp1', createdAt: daysAgo(1), date: dateOnly(1), customerId: 'cus1', customer: 'Nita Sok', amount: 120, paymentMethod: 'Cash', reference: 'PAY-00310', user: 'Dara Kim' },

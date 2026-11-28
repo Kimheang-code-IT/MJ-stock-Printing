@@ -59,6 +59,40 @@ function Get-ComposeArgs {
   return @("-f", "docker-compose.yml")
 }
 
+# Start Docker Desktop when installed but not already running. The caller waits
+# for the engine separately; launching the desktop process is not readiness.
+function Start-DockerDesktop {
+  if (Get-Process -Name "Docker Desktop" -ErrorAction SilentlyContinue) { return }
+  $candidates = @(
+    (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe"),
+    (Join-Path $env:LOCALAPPDATA "Programs\DockerDesktop\Docker Desktop.exe")
+  )
+  foreach ($candidate in $candidates) {
+    if (Test-Path -LiteralPath $candidate) {
+      Start-Process -FilePath $candidate -WindowStyle Hidden
+      return
+    }
+  }
+}
+
+# Edge/Chrome app mode provides a normal window without browser tabs/toolbars.
+# Fall back to the registered URL handler on machines without either browser.
+function Open-AppWindow([string]$Url) {
+  $candidates = @(
+    (Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge.exe"),
+    (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe"),
+    (Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"),
+    (Join-Path $env:LOCALAPPDATA "Google\Chrome\Application\chrome.exe")
+  )
+  foreach ($candidate in $candidates) {
+    if (Test-Path -LiteralPath $candidate) {
+      Start-Process -FilePath $candidate -ArgumentList "--app=$Url"
+      return
+    }
+  }
+  Start-Process $Url
+}
+
 function Test-ComposeStack($Root) {
   return (Test-Path (Join-Path $Root "docker-compose.yml")) -and
          (Test-Path (Join-Path $Root ".env"))

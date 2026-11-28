@@ -150,7 +150,6 @@ async def test_dashboard_summary_reconciles_with_transactions(client, dashboard_
     assert _delta(dashboard_baseline, data, "summary", "sales_this_month_amount") == Decimal("50.00")
     assert _delta(dashboard_baseline, data, "summary", "customer_debt") == Decimal("20.00")
     assert _delta(dashboard_baseline, data, "summary", "damage_loss") == Decimal("2.00")
-    assert isinstance(data["summary"]["pending_delivery_notes_count"], int)
 
     # Chart: exactly 7 points for 7d; today's bucket carries the deltas.
     chart = data["chart"]
@@ -171,6 +170,150 @@ async def test_dashboard_summary_reconciles_with_transactions(client, dashboard_
     # 10 in, 5 sold, 1 damaged -> 4 left == minimum_stock 4 => low stock.
     assert _delta(dashboard_baseline, data, "extras", "low_stock_count") == Decimal("1.00")
     assert _delta(dashboard_baseline, data, "extras", "out_of_stock_count") == Decimal("0.00")
+
+
+@pytest.mark.asyncio
+async def test_dashboard_chart_debt_series_reconstructs_history(client, db_session, dashboard_baseline):
+    """Chart AR points: end-of-day customer balances, not current-balance echoes.
+
+    The debt sale raises today's balance by 20; a collection lowers it; a
+    payment reversal restores it exactly (no double counting); and yesterday's
+    point stays untouched, proving historical reconstruction."""
+    from sqlalchemy import text as sql_text
+
+    await db_session.execute(sql_text("DELETE FROM accounting_periods"))
+    await db_session.commit()
+
+    headers = await admin_headers(client)
+    product, customer, _ = await _seed_transactions(client, headers)
+    product_id = product["id"]
+
+    async def chart_debt() -> tuple[Decimal, Decimal]:
+        response = await client.get("/api/v1/dashboard/summary?period=7d", headers=headers)
+        assert response.status_code == 200, response.text
+        chart = response.json()["data"]["chart"]
+        return Decimal(chart[-2]["debt"]), Decimal(chart[-1]["debt"])
+
+    yesterday, today = await chart_debt()
+    assert Decimal(today) - Decimal(dashboard_baseline["chart"][-1]["debt"]) == Decimal("20.00")
+
+    debts = await client.get(f"/api/v1/customers/{customer['id']}/debts", headers=headers)
+    debt = [row for row in debts.json()["data"] if Decimal(row["remaining_amount"]) > 0][0]
+    payment = await client.post(
+        f"/api/v1/customers/{customer['id']}/debts/{debt['id']}/payments",
+        json={"amount": "5.00", "payment_method": "CASH"},
+        headers=headers,
+    )
+    assert payment.status_code == 201, payment.text
+
+    yesterday, today = await chart_debt()
+    assert Decimal(today) - Decimal(dashboard_baseline["chart"][-1]["debt"]) == Decimal("15.00")
+
+    reversed_payment = await client.post(
+        f"/api/v1/pos/payments/{payment.json()['data']['id']}/reverse",
+        json={"reason": "recorded against the wrong invoice"},
+        headers=headers,
+    )
+    assert reversed_payment.status_code == 201, reversed_payment.text
+
+    yesterday, today = await chart_debt()
+    assert Decimal(today) - Decimal(dashboard_baseline["chart"][-1]["debt"]) == Decimal("20.00")
+    # Earlier days are unaffected by today's events (historical balances).
+    assert Decimal(yesterday) - Decimal(dashboard_baseline["chart"][-2]["debt"]) == Decimal("0.00")
+
+    # A KHR debt invoice joins the same series after USD normalization
+    # (80,000 KHR at 4,000 KHR/USD == 20 USD — never raw-mixed).
+    khr_sale = await client.post(
+        "/api/v1/pos/sales",
+        json={
+            "payment_method": "CUSTOMER_DEBT",
+            "customer_id": customer["id"],
+            "currency": "KHR",
+            "exchange_rate": "4000.000000",
+            "items": [{"product_id": product_id, "quantity": "2", "unit_price": "40000.00"}],
+        },
+        headers=headers,
+    )
+    assert khr_sale.status_code == 201, khr_sale.text
+
+    _, today = await chart_debt()
+    assert Decimal(today) - Decimal(dashboard_baseline["chart"][-1]["debt"]) == Decimal("40.00")
+
+
+@pytest.mark.asyncio
+async def test_dashboard_chart_supplier_debt_series_reconstructs_history(client, db_session, dashboard_baseline):
+    """Chart AP points: end-of-day supplier balances (receivables stay separate).
+
+    A partially paid Stock In raises AP by 15; a supplier payment lowers it;
+    reversing the payment restores it exactly (no double counting)."""
+    import uuid as _uuid
+
+    from sqlalchemy import text as sql_text
+
+    await db_session.execute(sql_text("DELETE FROM accounting_periods"))
+    await db_session.commit()
+
+    headers = await admin_headers(client)
+    tag = _uuid.uuid4().hex[:6]
+    supplier = (
+        await client.post(
+            "/api/v1/suppliers",
+            json={"code": f"DASH-S-{tag}", "name": f"Dash Supplier {tag}", "status": "ACTIVE"},
+            headers=headers,
+        )
+    ).json()["data"]
+    product, _, _ = await _seed_transactions(client, headers)
+    product_id = product["id"]
+
+    # Stock In: 10 x 2.00 = 20 total, 5 paid -> 15 outstanding AP.
+    stock_in = await client.post(
+        "/api/v1/stock/in",
+        json={
+            "supplier_id": supplier["id"],
+            "paid_amount": "5.00",
+            "items": [{"product_id": product_id, "quantity": "10", "unit_cost": "2.00"}],
+        },
+        headers=headers,
+    )
+    assert stock_in.status_code == 201, stock_in.text
+
+    async def chart_debts() -> tuple[Decimal, Decimal, Decimal]:
+        response = await client.get("/api/v1/dashboard/summary?period=7d", headers=headers)
+        assert response.status_code == 200, response.text
+        chart = response.json()["data"]["chart"]
+        return (
+            Decimal(chart[-2]["supplier_debt"]),
+            Decimal(chart[-1]["supplier_debt"]),
+            Decimal(chart[-1]["debt"]),
+        )
+
+    yesterday, today, customer_debt = await chart_debts()
+    assert Decimal(today) - Decimal(dashboard_baseline["chart"][-1]["supplier_debt"]) == Decimal("15.00")
+    # Earlier days and the customer series are unaffected by supplier events.
+    assert Decimal(yesterday) - Decimal(dashboard_baseline["chart"][-2]["supplier_debt"]) == Decimal("0.00")
+    assert Decimal(customer_debt) - Decimal(dashboard_baseline["chart"][-1]["debt"]) == Decimal("20.00")
+
+    debts = await client.get(f"/api/v1/suppliers/{supplier['id']}/debts", headers=headers)
+    debt = [row for row in debts.json()["data"] if Decimal(row["remaining_amount"]) > 0][0]
+    payment = await client.post(
+        f"/api/v1/suppliers/{supplier['id']}/debts/{debt['id']}/payments",
+        json={"amount": "4.00", "payment_method": "CASH"},
+        headers=headers,
+    )
+    assert payment.status_code == 201, payment.text
+
+    _, today, _ = await chart_debts()
+    assert Decimal(today) - Decimal(dashboard_baseline["chart"][-1]["supplier_debt"]) == Decimal("11.00")
+
+    reversed_payment = await client.post(
+        f"/api/v1/pos/payments/{payment.json()['data']['id']}/reverse",
+        json={"reason": "paid the wrong supplier"},
+        headers=headers,
+    )
+    assert reversed_payment.status_code == 201, reversed_payment.text
+
+    _, today, _ = await chart_debts()
+    assert Decimal(today) - Decimal(dashboard_baseline["chart"][-1]["supplier_debt"]) == Decimal("15.00")
 
 
 @pytest.mark.asyncio
@@ -205,40 +348,6 @@ async def test_dashboard_month_and_custom_periods(client, dashboard_baseline):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_counts_pending_delivery_notes(client, dashboard_baseline):
-    """Delivery notes count as pending until delivered; delivered ones drop out."""
-    headers = await admin_headers(client)
-    _, _, cash_sale = await _seed_transactions(client, headers)
-
-    created = await client.post(
-        "/api/v1/delivery",
-        json={
-            "sale_id": cash_sale["id"],
-            "delivery_phone": "0123456789",
-            "delivery_location": "Street 1, Phnom Penh",
-            "items": [{"sale_item_id": cash_sale["items"][0]["id"], "qty_to_deliver": "3"}],
-        },
-        headers=headers,
-    )
-    assert created.status_code == 201, created.text
-    note = created.json()["data"]
-
-    after_create = await client.get("/api/v1/dashboard/summary?period=7d", headers=headers)
-    assert after_create.status_code == 200
-    assert _delta(dashboard_baseline, after_create.json()["data"], "summary", "pending_delivery_notes_count") == 1
-
-    confirmed = await client.post(f"/api/v1/delivery/{note['id']}/confirm", headers=headers)
-    assert confirmed.status_code == 200, confirmed.text
-
-    delivered = await client.post(f"/api/v1/delivery/{note['id']}/deliver", headers=headers)
-    assert delivered.status_code == 200, delivered.text
-
-    after_deliver = await client.get("/api/v1/dashboard/summary?period=7d", headers=headers)
-    assert after_deliver.status_code == 200
-    assert _delta(dashboard_baseline, after_deliver.json()["data"], "summary", "pending_delivery_notes_count") == 0
-
-
-@pytest.mark.asyncio
 async def test_dashboard_hides_profit_without_permission(client, dashboard_viewer_headers, dashboard_baseline):
     headers = await admin_headers(client)
     await _seed_transactions(client, headers)
@@ -255,7 +364,6 @@ async def test_dashboard_hides_profit_without_permission(client, dashboard_viewe
     assert _delta(dashboard_baseline, data, "summary", "total_income") == Decimal("30.00")
     assert _delta(dashboard_baseline, data, "summary", "sales_this_month_count") == Decimal("2")
     assert _delta(dashboard_baseline, data, "summary", "damage_loss") == Decimal("2.00")
-    assert _delta(dashboard_baseline, data, "summary", "pending_delivery_notes_count") == 0
 
 
 @pytest.mark.asyncio

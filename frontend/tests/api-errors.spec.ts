@@ -11,6 +11,12 @@ import {
 } from '../app/utils/api/errors'
 
 describe('normalizeApiError', () => {
+  it('preserves closed-period guidance and its dedicated code without a raw fetch message', () => {
+    const message = 'Purchase edit dated 2026-11-01 is inside a closed accounting period "November". This change was not saved. Ask an authorized administrator to reopen the period with a reason.'
+    const data = { detail: { code: 'PERIOD_CLOSED', message } }
+    expect(normalizeApiError(data, 409)).toMatchObject({ statusCode: 409, code: 'PERIOD_CLOSED', message, fieldErrors: {} })
+    expect(apiErrorMessage({ statusCode: 409, data }, 'Save failed')).toBe(message)
+  })
   it('normalizes FastAPI nested detail payloads', () => {
     const error = normalizeApiError({
       detail: {

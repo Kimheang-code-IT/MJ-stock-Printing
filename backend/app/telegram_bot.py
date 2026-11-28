@@ -1,12 +1,12 @@
-"""Telegram bot process (Compose service `telegram-bot`).
+"""Telegram polling inside the existing FastAPI process (no extra container).
 
 Inbound (long polling), view-only (spec sections 3.6 / 3.6.1):
 - /start replies with the chat's Telegram Chat ID so administrators can copy
   it into Administration > Users.
 - linked users get the view-only inquiry keyboard: Current Stock, Low Stock,
   Sales Summary (period select), Help. Every tool calls the
-  read-only adapters in `app.shared.telegram.inquiry`; the bot never writes
-  to the database. Any unknown/write-shaped callback is refused ("View only").
+   read-only adapters in `app.shared.telegram.inquiry`. /link explicitly binds
+   the user's chat; unknown/write-shaped inquiry callbacks are refused.
 
 Outbound password-reset delivery is sent in-process by the API
 (`app.shared.telegram.delivery`) — no Celery/RabbitMQ worker.
@@ -17,6 +17,8 @@ value remains a fallback. The client secret remains environment-only.
 
 import asyncio
 import logging
+from contextlib import suppress
+from uuid import uuid4
 
 from app.core.config import settings
 from app.shared.telegram.inquiry import (
@@ -233,34 +235,15 @@ def _import_all_models() -> None:
     """
     import app.modules.administration.models  # noqa: F401
     import app.modules.auth.models  # noqa: F401
-    import app.modules.brands.models  # noqa: F401
-    import app.modules.categories.models  # noqa: F401
-    import app.modules.customers.models  # noqa: F401
-    import app.modules.delivery.models  # noqa: F401
     import app.modules.pos.models  # noqa: F401
     import app.modules.reports.models  # noqa: F401
+    import app.modules.setups.models  # noqa: F401
     import app.modules.stock.models  # noqa: F401
-    import app.modules.suppliers.models  # noqa: F401
     import app.shared.audit.models  # noqa: F401
     import app.shared.documents.models  # noqa: F401
 
 
-def run() -> None:
-    _import_all_models()
-
-    from app.shared.telegram.client import resolve_bot_token
-
-    # Resolve the token and run polling on the *same* event loop. asyncio.run()
-    # would create and close its own loop, leaving pooled asyncpg connections
-    # bound to a dead loop; run_polling() (which calls asyncio.get_event_loop())
-    # would then reuse them and fail with "attached to a different loop".
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
-    token = loop.run_until_complete(resolve_bot_token())
-    if not token:
-        token = loop.run_until_complete(_wait_for_bot_token())
-
+def build_application(token: str):
     from telegram.ext import (
         Application,
         CallbackQueryHandler,
@@ -276,8 +259,88 @@ def run() -> None:
     application.add_handler(CommandHandler("link", on_link))
     application.add_handler(CallbackQueryHandler(on_callback))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-    logger.info("Telegram bot started (mode=%s)", settings.telegram_bot_mode)
-    application.run_polling(allowed_updates=["message", "callback_query"])
+    return application
+
+
+async def polling_loop(stop: asyncio.Event, *, check_interval: float = 30) -> None:
+    """Hot-reload bot configuration with a renewable single-poller lease."""
+    from app.core.database import SessionFactory
+    from app.core.redis import get_redis
+    from app.modules.administration.service import get_setting_value
+    from app.shared.telegram.client import resolve_bot_token
+
+    async def configuration():
+        async with SessionFactory() as session:
+            if not settings.telegram_enabled or not await get_setting_value(session, 'telegram', 'enabled', True):
+                return ''
+            return await resolve_bot_token(session)
+
+    key = 'mj:telegram:poller'
+    while not stop.is_set():
+        application = None
+        redis = None
+        owner = uuid4().hex
+        claimed = False
+        try:
+            token = await configuration()
+            if token:
+                redis = get_redis()
+                claimed = bool(await redis.set(key, owner, nx=True, ex=90))
+            if claimed:
+                application = build_application(token)
+                await application.initialize()
+                await application.start()
+                await application.updater.start_polling(allowed_updates=['message', 'callback_query'], bootstrap_retries=0)
+                logger.info('Telegram polling started inside API')
+                while not stop.is_set():
+                    try:
+                        await asyncio.wait_for(stop.wait(), timeout=check_interval)
+                        break
+                    except TimeoutError:
+                        pass
+                    if await configuration() != token:
+                        break
+                    renewed = await redis.eval(
+                        "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('expire',KEYS[1],90) end return 0",
+                        1, key, owner,
+                    )
+                    if not renewed:
+                        break
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Telegram exceptions may embed request URLs containing the token.
+            logger.error('Telegram poller unavailable (%s); will retry', type(exc).__name__)
+        finally:
+            if application is not None:
+                with suppress(Exception):
+                    if application.updater.running:
+                        await application.updater.stop()
+                with suppress(Exception):
+                    if application.running:
+                        await application.stop()
+                with suppress(Exception):
+                    await application.shutdown()
+            if claimed and redis is not None:
+                with suppress(Exception):
+                    await redis.eval(
+                        "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0",
+                        1, key, owner,
+                    )
+        if not stop.is_set():
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=check_interval)
+            except TimeoutError:
+                pass
+
+
+def run() -> None:
+    """Optional CLI entry point uses the same lease as the API listener."""
+    _import_all_models()
+    try:
+        asyncio.run(polling_loop(asyncio.Event()))
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

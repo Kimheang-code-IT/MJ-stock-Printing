@@ -36,14 +36,19 @@ class POSProductOut(BaseModel):
 class SaleItemRequest(BaseModel):
     """One POS cart line (snake_case and camelCase accepted).
 
-    unit_price defaults to the product's selling price
-    (products.selling_price).
+    A line is either a PRODUCT line (`product_id`, unit_price defaults to the
+    product's selling price) or a manual SERVICE line (`description` + amount,
+    no product, no stock movement).
     """
 
     model_config = ConfigDict(populate_by_name=True)
 
-    product_id: UUID = Field(validation_alias=AliasChoices("product_id", "productId"))
-    quantity: Decimal = Field(gt=0)
+    product_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("product_id", "productId")
+    )
+    # Manual SERVICE line: free-text description shown on the invoice.
+    description: str | None = Field(default=None, max_length=200)
+    quantity: Decimal = Field(default=Decimal("1"), gt=0)
     unit_price: Decimal | None = Field(
         default=None,
         gt=0,
@@ -52,6 +57,26 @@ class SaleItemRequest(BaseModel):
     # Sold-by-area lines: when both are given, quantity = height × width (m²).
     height: Decimal | None = Field(default=None, gt=0)
     width: Decimal | None = Field(default=None, gt=0)
+    # Selected sale UOM snapshot (invoice display): uom_factor = base units
+    # per 1 selected unit. Quantity sent stays in the product's base unit.
+    uom_code: str | None = Field(default=None, max_length=20, validation_alias=AliasChoices("uom_code", "uomCode"))
+    uom_factor: Decimal | None = Field(
+        default=None, gt=0, validation_alias=AliasChoices("uom_factor", "uomFactor")
+    )
+
+    @model_validator(mode="after")
+    def validate_line(self):
+        if self.product_id is None:
+            self.description = (self.description or "").strip()
+            if not self.description:
+                raise ValueError("Service lines require a description")
+            if self.unit_price is None:
+                raise ValueError("Service lines require an amount")
+            if self.height is not None or self.width is not None:
+                raise ValueError("Service lines cannot have dimensions")
+            if self.uom_code is not None or self.uom_factor is not None:
+                raise ValueError("Service lines cannot have a UOM")
+        return self
 
 
 class SaleCreateRequest(BaseModel):
@@ -111,6 +136,15 @@ class SaleCreateRequest(BaseModel):
         gt=0,
         validation_alias=AliasChoices("exchange_rate", "exchangeRate"),
     )
+    # Client-generated retry key: repeating the same checkout request with
+    # the same key returns the original invoice instead of a duplicate.
+    idempotency_key: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("idempotency_key", "idempotencyKey"),
+    )
+    # One payment in the DOCUMENT currency (split / mixed-currency checkout
+    # removed 2026-11 by business decision).
     items: list[SaleItemRequest] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -155,7 +189,8 @@ class SaleItemOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    product_id: UUID
+    # NULL marks a manual SERVICE line (description kept in product_name).
+    product_id: UUID | None
     product_name: str
     sku: str | None
     height: Decimal | None = None
@@ -166,6 +201,9 @@ class SaleItemOut(BaseModel):
     unit_cost: Decimal
     line_total: Decimal
     returned_quantity: Decimal
+    # Selected sale UOM snapshot (invoice display; NULL on base-unit lines).
+    uom_code: str | None = None
+    uom_factor: Decimal | None = None
 
 
 class SaleOut(BaseModel):
@@ -190,6 +228,16 @@ class SaleOut(BaseModel):
     items: list[SaleItemOut]
 
 
+class PaymentReversalRequest(BaseModel):
+    """POST /pos/payments/{id}/reverse — correct an erroneous payment.
+
+    The original row is preserved; a compensating negative entry is posted."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 class PaymentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -198,6 +246,14 @@ class PaymentOut(BaseModel):
     payment_type: str
     payment_method: str
     amount: Decimal
+    currency: str | None = None
+    exchange_rate: Decimal | None = None
+    document_currency: str | None = None
+    tendered_currency: str | None = None
+    tendered_amount: Decimal | None = None
+    reversal_of_id: UUID | None = None
+    reversed_at: datetime | None = None
+    reversal_reason: str | None = None
     reference_no: str | None
     customer_debt_id: UUID | None = None
     supplier_debt_id: UUID | None = None
@@ -227,12 +283,14 @@ class SaleReturnRequest(BaseModel):
         min_length=1, validation_alias=AliasChoices("items", "lines")
     )
     return_date: datetime | None = None
+    # Tender used when the refund exceeds the open customer debt (cash out).
+    refund_method: str = Field(default="CASH", validation_alias=AliasChoices("refund_method", "refundMethod"))
 
 
 class SaleReturnItemOut(BaseModel):
     id: UUID
     sale_item_id: UUID
-    product_id: UUID
+    product_id: UUID | None
     product_name: str | None = None
     quantity: Decimal
     refund_amount: Decimal
@@ -254,10 +312,29 @@ class SaleReturnOut(BaseModel):
 
 
 class DebtPaymentRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     amount: Decimal = Field(gt=0)
     payment_method: str = Field(pattern="^(CASH|BANK_QR)$")
     reference_no: str | None = Field(default=None, max_length=100)
     note: str | None = None
+    # Cross-currency tender (1 USD = X KHR): amount stays in the debt's
+    # document currency; these record the money actually handed over.
+    payment_currency: str | None = Field(
+        default=None,
+        pattern="^(USD|KHR)$",
+        validation_alias=AliasChoices("payment_currency", "paymentCurrency"),
+    )
+    exchange_rate: Decimal | None = Field(
+        default=None,
+        gt=0,
+        validation_alias=AliasChoices("exchange_rate", "exchangeRate"),
+    )
+    tendered_amount: Decimal | None = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices("tendered_amount", "tenderedAmount"),
+    )
 
 
 class CustomerDebtOut(BaseModel):

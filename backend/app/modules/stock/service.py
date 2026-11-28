@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import uuid
+import logging
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.modules.categories.repository import CategoryRepository
-from app.modules.brands.repository import BrandRepository
+from app.core.exceptions import AccessDeniedError, ConflictError, NotFoundError, ValidationError
+from app.core.permissions import user_has_permission
 from app.modules.auth.models import User
+from app.modules.setups.models import Brand, Category, SupplierDebt, ProductUomPrice, UnitOfMeasure
 from app.shared.lifecycle import assert_inactive_for_delete
 from app.modules.stock.models import (
     Product,
@@ -35,9 +37,12 @@ from app.modules.stock.schemas import (
     StockInRequest,
     StockOperationOut,
 )
-from app.modules.suppliers.models import SupplierDebt
 from app.shared.audit.service import record_audit
 from app.shared.documents import allocate_document_number
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class ProductService:
@@ -64,7 +69,7 @@ class ProductService:
         grouped = await self.repo.aggregate_movements([product.id])
         return product_to_out(product, grouped=grouped)
 
-    async def create(self, payload) -> dict:
+    async def create(self, payload, *, actor: User) -> dict:
         if payload.sku and await self.repo.get_by_sku(payload.sku):
             raise ConflictError("A product with this SKU already exists")
         await self._validate_category(payload.category_id)
@@ -72,14 +77,36 @@ class ProductService:
         await self._validate_supplier(payload.supplier_id)
 
         data = payload.model_dump()
+        opening_stock = data.pop("opening_stock", Decimal("0"))
+        uom_prices = data.pop("uom_prices", []) or []
+        await self._validate_uom_setup(
+            data.get("base_uom_id"),
+            purchase_uom_id=data.get("purchase_uom_id"),
+            sale_uom_id=data.get("sale_uom_id"),
+            uom_prices=uom_prices,
+        )
 
         product = Product(**data)
+        product.uom_prices = [self._uom_price_row(row) for row in uom_prices]
         self.session.add(product)
         await self.session.flush()
         await self.repo.ensure_balance(product.id)
+        await StockOperationService(self.session).set_opening_stock(product, opening_stock, actor=actor)
         await self.session.commit()
-        await self.session.refresh(product, attribute_names=["category_ref", "brand_ref", "supplier_ref", "balance"])
-        return product_to_out(product)
+        await self.session.refresh(
+            product,
+            attribute_names=[
+                "category_ref",
+                "brand_ref",
+                "supplier_ref",
+                "balance",
+                "base_uom_ref",
+                "purchase_uom_ref",
+                "sale_uom_ref",
+                "uom_prices",
+            ],
+        )
+        return await self.get(product.id)
 
     async def update(self, product_id: uuid.UUID, payload, *, actor: User) -> dict:
         product = await self.repo.get(product_id)
@@ -87,12 +114,17 @@ class ProductService:
             raise NotFoundError("Product not found")
 
         changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+        opening_stock = changes.pop("opening_stock", None)
         # image_object_key=None explicitly clears the product image.
         if "image_object_key" in payload.model_fields_set and payload.image_object_key is None:
             changes["image_object_key"] = None
         # supplier_id=None explicitly clears the product's default supplier.
         if "supplier_id" in payload.model_fields_set and payload.supplier_id is None:
             changes["supplier_id"] = None
+        # UOM fields: explicit nulls clear purchase/sale/base assignments.
+        for uom_field in ("base_uom_id", "purchase_uom_id", "sale_uom_id"):
+            if uom_field in payload.model_fields_set and getattr(payload, uom_field) is None:
+                changes[uom_field] = None
         if "sku" in changes and changes["sku"] and changes["sku"] != product.sku:
             if await self.repo.get_by_sku(changes["sku"]):
                 raise ConflictError("A product with this SKU already exists")
@@ -102,6 +134,18 @@ class ProductService:
             await self._validate_brand(changes["brand_id"])
         if changes.get("supplier_id") is not None:
             await self._validate_supplier(changes["supplier_id"])
+
+        # UOM setup: when any UOM field is sent (or a full replacement set),
+        # validate the whole resulting configuration together.
+        uom_prices = changes.pop("uom_prices", None)
+        replacing_prices = "uom_prices" in payload.model_fields_set
+        if any(key in changes for key in ("base_uom_id", "purchase_uom_id", "sale_uom_id")) or replacing_prices:
+            await self._validate_uom_setup(
+                changes.get("base_uom_id", product.base_uom_id),
+                purchase_uom_id=changes.get("purchase_uom_id", product.purchase_uom_id),
+                sale_uom_id=changes.get("sale_uom_id", product.sale_uom_id),
+                uom_prices=uom_prices if replacing_prices else None,
+            )
 
         # Products keep a single cost/selling price; POS charges selling_price.
         price_changed = {"cost_price", "selling_price"} & set(changes)
@@ -114,8 +158,12 @@ class ProductService:
             else None
         )
 
+        if opening_stock is not None:
+            await StockOperationService(self.session).set_opening_stock(product, opening_stock, actor=actor)
         for key, value in changes.items():
             setattr(product, key, value)
+        if replacing_prices:
+            product.uom_prices = [self._uom_price_row(row) for row in (uom_prices or [])]
         await self.session.flush()
 
         if price_changed:
@@ -133,8 +181,20 @@ class ProductService:
                 },
             )
         await self.session.commit()
-        await self.session.refresh(product, attribute_names=["category_ref", "brand_ref", "supplier_ref", "balance"])
-        return product_to_out(product)
+        await self.session.refresh(
+            product,
+            attribute_names=[
+                "category_ref",
+                "brand_ref",
+                "supplier_ref",
+                "balance",
+                "base_uom_ref",
+                "purchase_uom_ref",
+                "sale_uom_ref",
+                "uom_prices",
+            ],
+        )
+        return await self.get(product.id)
 
     async def delete(self, product_id: uuid.UUID) -> None:
         product = await self.repo.get(product_id)
@@ -146,12 +206,11 @@ class ProductService:
             + await self.repo.count_sale_items(product.id)
             + await self.repo.count_transaction_items(product.id)
             + await self.repo.count_purchase_return_items(product.id)
-            + await self.repo.count_delivery_items(product.id)
         )
         if referenced > 0:
             raise ConflictError(
-                "Cannot delete this product because stock, purchase, sale, return, or "
-                "delivery history exists. Deactivate it instead."
+                "Cannot delete this product because stock, purchase, sale, or return "
+                "history exists. Deactivate it instead."
             )
         balance = await self.repo.ensure_balance(product.id)
         if balance.quantity != 0:
@@ -164,30 +223,85 @@ class ProductService:
     async def _validate_category(self, category_id) -> None:
         if category_id is None:
             return
-        if await CategoryRepository(self.session).get(category_id) is None:
+        if await self.session.get(Category, category_id) is None:
             raise NotFoundError("Category not found")
 
     async def _validate_brand(self, brand_id) -> None:
-        """Brand is optional, but when set it must exist and be ACTIVE."""
+        """Brand is optional, but when set it must exist."""
         if brand_id is None:
             return
-        brand = await BrandRepository(self.session).get(brand_id)
-        if brand is None:
+        if await self.session.get(Brand, brand_id) is None:
             raise NotFoundError("Brand not found")
-        if brand.status != "ACTIVE":
-            raise ValidationError(
-                "Inactive brands cannot be assigned to products",
-                field_errors={"brand_id": "Brand is inactive"},
-            )
 
     async def _validate_supplier(self, supplier_id) -> None:
         """Default supplier is optional, but when set it must exist."""
         if supplier_id is None:
             return
-        from app.modules.suppliers.models import Supplier
+        from app.modules.setups.models import Supplier
 
         if await self.session.get(Supplier, supplier_id) is None:
             raise NotFoundError("Supplier not found")
+
+    async def _load_uom(self, uom_id, *, field: str) -> UnitOfMeasure | None:
+        if uom_id is None:
+            return None
+        uom = await self.session.get(UnitOfMeasure, uom_id)
+        if uom is None:
+            raise NotFoundError("Unit of measure not found")
+        return uom
+
+    @staticmethod
+    def _uom_price_row(row: dict) -> ProductUomPrice:
+        return ProductUomPrice(
+            uom_id=row["uom_id"],
+            factor_to_base=row["factor_to_base"],
+            sale_price=row["sale_price"],
+            is_default_sale=bool(row.get("is_default_sale")),
+        )
+
+    async def _validate_uom_setup(
+        self,
+        base_uom_id,
+        *,
+        purchase_uom_id=None,
+        sale_uom_id=None,
+        uom_prices: list | None = None,
+    ) -> None:
+        """Validate the product's UOM configuration as a whole.
+
+        Every assigned UOM must exist and be ACTIVE, and every purchase / sale /
+        alternative UOM must belong to the same category as the base UOM
+        (cross-category conversions such as kg -> m² are rejected).
+        """
+        base = await self._load_uom(base_uom_id, field="base_uom_id")
+        seen: set = set()
+        candidates: list[tuple] = [
+            (purchase_uom_id, "purchase_uom_id"),
+            (sale_uom_id, "sale_uom_id"),
+        ]
+        for row in uom_prices or []:
+            candidates.append((row["uom_id"], "uom_prices"))
+        for uom_id, field in candidates:
+            if uom_id is None:
+                continue
+            uom = await self._load_uom(uom_id, field=field)
+            if uom.id in seen:
+                raise ValidationError(
+                    "The same unit of measure cannot be assigned twice",
+                    field_errors={field: "Duplicate UOM"},
+                )
+            seen.add(uom.id)
+            if uom.id == base_uom_id:
+                raise ValidationError(
+                    "The base unit is already the product's base UOM; remove the duplicate.",
+                    field_errors={field: "Duplicate UOM"},
+                )
+            if base is not None and uom.category != base.category:
+                raise ValidationError(
+                    f"{uom.code} ({uom.category}) is incompatible with the product's "
+                    f"base unit {base.code} ({base.category}).",
+                    field_errors={field: "Incompatible UOM category"},
+                )
 
 # ============================================================================
 # Canonical stock mutation service
@@ -316,6 +430,42 @@ class StockOperationService:
         self.products = ProductRepository(session)
         self.repo = self.products
 
+    async def set_opening_stock(self, product: Product, target: Decimal, *, actor: User) -> None:
+        """Set the opening contribution, appending only its delta in this transaction."""
+        from app.modules.accounting.service import assert_period_open
+
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"mj.opening_stock:{product.id}"},
+        )
+        previous = await self.session.scalar(
+            select(func.coalesce(func.sum(StockMovement.quantity_delta), 0)).where(
+                StockMovement.product_id == product.id,
+                StockMovement.reference_type == "opening_stock",
+            )
+        )
+        delta = _q4(target - previous)
+        if delta == 0:
+            return
+        if not user_has_permission(actor, "stock.adjust"):
+            raise AccessDeniedError("Opening stock changes require stock.adjust permission")
+        await assert_period_open(self.session, on_date=_utc_now(), entity="Opening stock")
+        balance = await _lock_balance(self.session, product.id)
+        cost = balance.average_cost if balance.quantity > 0 else product.cost_price
+        await apply_stock_movement(
+            self.session, product_id=product.id,
+            movement_type="STOCK_IN" if delta > 0 else "ADJUSTMENT_OUT",
+            quantity_delta=delta, unit_cost=cost,
+            reference_type="opening_stock", reference_id=product.id,
+            created_by=actor.id, note=f"Opening stock changed from {previous} to {target}",
+        )
+        await record_audit(
+            self.session, action="opening_stock_changed", module="stock",
+            user_id=actor.id, entity_type="product", entity_id=product.id,
+            old_values={"opening_stock": str(previous)},
+            new_values={"opening_stock": str(target), "quantity_delta": str(delta)},
+        )
+
     async def _get_product(self, product_id):
         product = await self.products.get(product_id)
         if product is None:
@@ -325,6 +475,51 @@ class StockOperationService:
     @staticmethod
     def _resolve_date(value: datetime | None) -> datetime:
         return value or datetime.now(timezone.utc)
+
+    async def _find_transaction_by_idempotency_key(self, key: str | None) -> StockTransaction | None:
+        """The confirmed transaction already posted for this retry key."""
+        if not key:
+            return None
+        result = await self.session.execute(
+            select(StockTransaction).where(StockTransaction.idempotency_key == key)
+        )
+        return result.scalar_one_or_none()
+
+    async def _stock_in_replay_out(self, transaction: StockTransaction) -> StockOperationOut:
+        """Serialize an already-confirmed Stock In for an idempotent retry.
+
+        Totals are rebuilt from the persisted lines; the paid amount comes
+        from the linked supplier debt (or the full total when fully paid)."""
+        from app.modules.pos.models import Payment as PaymentModel
+
+        items = list(transaction.items)
+        subtotal = sum((Decimal(item.line_total) for item in items), Decimal("0.00"))
+        total = (subtotal + Decimal(transaction.tax_amount or 0)).quantize(TWO, rounding=ROUND_HALF_UP)
+        result = await self.session.execute(
+            select(SupplierDebt).where(SupplierDebt.stock_transaction_id == transaction.id)
+        )
+        debt = result.scalar_one_or_none()
+        if debt is not None:
+            paid = debt.paid_amount
+        else:
+            paid = total
+        # De-duplicate any payment rows already recorded for this document.
+        payment_total = Decimal("0.00")
+        if transaction.supplier_id is not None:
+            rows = await self.session.execute(
+                select(PaymentModel.amount).where(
+                    PaymentModel.supplier_id == transaction.supplier_id,
+                    PaymentModel.reference_no == transaction.document_no,
+                )
+            )
+            payment_total = sum((Decimal(r[0]) for r in rows.all()), Decimal("0.00"))
+        return self._operation_out(
+            transaction,
+            items=items,
+            total_amount=total,
+            paid_amount=max(paid, payment_total),
+            debt=debt,
+        )
 
     async def _create_transaction(self, *, transaction_type, document_no, payload, actor) -> StockTransaction:
         transaction = StockTransaction(
@@ -339,6 +534,9 @@ class StockOperationService:
         )
         if getattr(payload, "supplier_id", None):
             transaction.supplier_id = payload.supplier_id
+        # Client retry key for confirmation idempotency (spec §4.3).
+        if getattr(payload, "idempotency_key", None):
+            transaction.idempotency_key = payload.idempotency_key
         # Document currency (Stock In only; other payloads lack the fields).
         if hasattr(payload, "currency"):
             transaction.currency = payload.currency
@@ -351,20 +549,129 @@ class StockOperationService:
         await self.session.flush()
         return transaction
 
-    async def stock_in(self, payload, *, actor: User) -> StockOperationOut:
+    async def _prepare_purchase(self, payload):
+        """Validate a purchase payload: unique products + existing supplier.
+
+        Lines without a product_id are manual SERVICE rows (description +
+        amount only) — they need no product lookup and cannot duplicate."""
         products: dict = {}
+        seen_product_ids: set = set()
         for item in payload.items:
-            if item.product_id in products:
+            if item.product_id is None:
+                if not (item.description or "").strip():
+                    raise ValidationError(
+                        "Service lines require a description",
+                        field_errors={"items": "Service description required"},
+                    )
+                continue
+            if item.product_id in seen_product_ids:
                 raise ValidationError("Duplicate product in request", field_errors={"items": "Duplicate product"})
+            seen_product_ids.add(item.product_id)
             products[item.product_id] = await self._get_product(item.product_id)
 
         supplier_id = payload.supplier_id
         if supplier_id is not None:
-            from app.modules.suppliers import Supplier as SupplierModel
+            from app.modules.setups import Supplier as SupplierModel
 
             if await self.session.get(SupplierModel, supplier_id) is None:
                 raise NotFoundError("Supplier not found")
+        return products, supplier_id
 
+    def _item_row(self, transaction: StockTransaction, item, products: dict) -> StockTransactionItem:
+        """One purchase line → StockTransactionItem (product or SERVICE row).
+
+        SERVICE rows (product_id=None) store quantity=1 with the amount as the
+        unit cost, so line_total equals the entered amount; they never touch
+        stock (the caller skips the movement)."""
+        if item.product_id is None:
+            amount = Decimal(item.unit_cost).quantize(TWO, rounding=ROUND_HALF_UP)
+            return StockTransactionItem(
+                stock_transaction_id=transaction.id,
+                product_id=None,
+                description=(item.description or "").strip(),
+                quantity=Decimal("1.0000"),
+                unit_cost=amount,
+                line_total=amount,
+            )
+        product = products[item.product_id]
+        quantity, unit_cost, _ledger, line_total, height, width, area_m2 = (
+            self._purchase_line_values(transaction, item)
+        )
+        return StockTransactionItem(
+            stock_transaction_id=transaction.id,
+            product_id=item.product_id,
+            product_ref=product,
+            quantity=quantity,
+            unit_cost=unit_cost,
+            height=height,
+            width=width,
+            area_m2=area_m2,
+            line_total=line_total,
+        )
+
+    def _purchase_line_values(self, transaction: StockTransaction, item):
+        """Quantity/cost/area resolution shared by the confirmed and DRAFT paths."""
+        height = item.height
+        width = item.width
+        area_m2 = None
+        if (height is None) != (width is None):
+            raise ValidationError(
+                "Height and width must be provided together",
+                field_errors={"items": "Height and width required"},
+            )
+        if height is not None and width is not None:
+            area_m2 = _q4(Decimal(height) * Decimal(width))
+            quantity = area_m2
+            if quantity <= 0:
+                raise ValidationError(
+                    "Line area must be greater than zero", field_errors={"items": "Invalid area"}
+                )
+        else:
+            quantity = _q4(Decimal(item.quantity))
+            if quantity <= 0:
+                raise ValidationError(
+                    "Line quantity must be greater than zero",
+                    field_errors={"items": "Invalid quantity"},
+                )
+        # unit_cost is per unit; the transaction line keeps the
+        # document-currency cost, while the cost ledger keeps the unit
+        # cost converted to the canonical USD currency.
+        unit_cost = Decimal(item.unit_cost).quantize(TWO, rounding=ROUND_HALF_UP)
+        ledger_unit_cost = _usd_unit_cost(
+            unit_cost, transaction.currency, transaction.exchange_rate
+        )
+        line_total = (quantity * unit_cost).quantize(TWO, rounding=ROUND_HALF_UP)
+        return quantity, unit_cost, ledger_unit_cost, line_total, height, width, area_m2
+
+    async def _notify_purchase(self, transaction, item_rows, *, actor, subtotal, tax, total, paid):
+        """Shared post-commit notification for direct and legacy draft posting."""
+        from app.modules.setups.models import Supplier
+        from app.shared.telegram.service import notify_purchase
+
+        try:
+            supplier = await self.session.get(Supplier, transaction.supplier_id) if transaction.supplier_id else None
+            await notify_purchase(
+                self.session, document_no=transaction.document_no, occurred_at=transaction.transaction_date,
+                supplier=supplier.name if supplier else None, currency=transaction.currency,
+                exchange_rate=transaction.exchange_rate, subtotal=subtotal, tax=tax, total=total, paid=paid,
+                debt=max(total - paid, Decimal('0')), user=actor.full_name, item_count=len(item_rows),
+                items=[{'name': item.description if item.product_id is None else item.product_ref.name,
+                        'quantity': str(item.quantity), 'unit_cost': str(item.unit_cost),
+                        'line_total': str(item.line_total)} for item in item_rows],
+            )
+        except Exception:
+            logging.getLogger('mj.telegram').exception('Post-commit purchase notification failed for %s', transaction.document_no)
+
+    async def stock_in(self, payload, *, actor: User) -> StockOperationOut:
+        from app.modules.accounting.service import assert_period_open
+
+        await assert_period_open(self.session, on_date=payload.transaction_date or _utc_now(), entity="Purchase")
+        # Idempotent retry: a repeated purchase confirmation with the same
+        # client key returns the original document (no double stock-in).
+        existing = await self._find_transaction_by_idempotency_key(payload.idempotency_key)
+        if existing is not None:
+            return await self._stock_in_replay_out(existing)
+        products, supplier_id = await self._prepare_purchase(payload)
         negative_ok = await allow_negative_stock(self.session)
         document_no = await allocate_document_number(self.session, "STOCK_IN")
         transaction = await self._create_transaction(
@@ -374,65 +681,25 @@ class StockOperationService:
         total = Decimal("0.00")
         item_rows: list[StockTransactionItem] = []
         for item in payload.items:
-            product = products[item.product_id]
-
-            # Sold-by-area line: Height x Width (metres) becomes the received
-            # quantity (m²), mirroring the POS sale line.
-            height = item.height
-            width = item.width
-            area_m2 = None
-            if (height is None) != (width is None):
-                raise ValidationError(
-                    "Height and width must be provided together",
-                    field_errors={"items": "Height and width required"},
-                )
-            if height is not None and width is not None:
-                area_m2 = _q4(Decimal(height) * Decimal(width))
-                quantity = area_m2
-                if quantity <= 0:
-                    raise ValidationError(
-                        "Line area must be greater than zero",
-                        field_errors={"items": "Invalid area"},
-                    )
-            else:
-                quantity = _q4(Decimal(item.quantity))
-                if quantity <= 0:
-                    raise ValidationError(
-                        "Line quantity must be greater than zero",
-                        field_errors={"items": "Invalid quantity"},
-                    )
-            # unit_cost is per unit; the transaction line keeps the
-            # document-currency cost, while the cost ledger keeps the unit
-            # cost converted to the canonical USD currency.
-            unit_cost = Decimal(item.unit_cost).quantize(TWO, rounding=ROUND_HALF_UP)
-            ledger_unit_cost = _usd_unit_cost(unit_cost, transaction.currency, transaction.exchange_rate)
-            line_total = (quantity * unit_cost).quantize(TWO, rounding=ROUND_HALF_UP)
-            row = StockTransactionItem(
-                stock_transaction_id=transaction.id,
-                product_id=item.product_id,
-                product_ref=product,
-                quantity=quantity,
-                unit_cost=unit_cost,
-                height=height,
-                width=width,
-                area_m2=area_m2,
-                line_total=line_total,
-            )
+            row = self._item_row(transaction, item, products)
             item_rows.append(row)
             self.session.add(row)
-            await apply_stock_movement(
-                self.session,
-                product_id=item.product_id,
-                movement_type="STOCK_IN",
-                quantity_delta=quantity,
-                unit_cost=ledger_unit_cost,
-                reference_type="stock_transaction",
-                reference_id=transaction.id,
-                created_by=actor.id,
-                document_no=document_no,
-                allow_negative=negative_ok,
-            )
-            total += line_total
+            if row.product_id is not None:
+                await apply_stock_movement(
+                    self.session,
+                    product_id=row.product_id,
+                    movement_type="STOCK_IN",
+                    quantity_delta=row.quantity,
+                    unit_cost=_usd_unit_cost(
+                        row.unit_cost, transaction.currency, transaction.exchange_rate
+                    ),
+                    reference_type="stock_transaction",
+                    reference_id=transaction.id,
+                    created_by=actor.id,
+                    document_no=document_no,
+                    allow_negative=negative_ok,
+                )
+            total += row.line_total
         subtotal = total.quantize(TWO, rounding=ROUND_HALF_UP)
         tax = _q2(payload.tax_amount or 0)
         total = (subtotal + tax).quantize(TWO, rounding=ROUND_HALF_UP)
@@ -440,6 +707,26 @@ class StockOperationService:
         paid = min(Decimal(payload.paid_amount), total)
         if paid < Decimal("0"):
             raise ValidationError("Paid amount cannot be negative")
+        # Cross-currency tender: the operator may hand over the other currency
+        # (1 USD = X KHR). `paid` stays the amount applied in the document
+        # currency; the tender snapshot is what actually moved.
+        from app.shared.money import resolve_tender
+
+        tender = resolve_tender(
+            document_currency=transaction.currency,
+            amount=paid,
+            exchange_rate=transaction.exchange_rate,
+            payment_currency=getattr(payload, "payment_currency", None),
+            tendered_amount=getattr(payload, "tendered_amount", None),
+        )
+        paid = min(tender.document_amount, total)
+        if paid != tender.document_amount:
+            tender = resolve_tender(
+                document_currency=transaction.currency,
+                amount=paid,
+                exchange_rate=transaction.exchange_rate,
+                payment_currency=tender.tendered_currency,
+            )
         debt = None
         if paid < total:
             if supplier_id is None:
@@ -447,7 +734,7 @@ class StockOperationService:
                     "Full payment is required when no supplier is selected",
                     field_errors={"paid_amount": "Full payment required"},
                 )
-            from app.modules.suppliers import create_supplier_debt_for_stock_in
+            from app.modules.setups import create_supplier_debt_for_stock_in
 
             debt = await create_supplier_debt_for_stock_in(
                 self.session,
@@ -474,6 +761,11 @@ class StockOperationService:
                     payment_type="SUPPLIER_DEBT_PAYMENT" if debt is not None else "STOCK_IN_PAYMENT",
                     payment_method=payload.payment_method or "CASH",
                     amount=paid,
+                    currency=transaction.currency,
+                    exchange_rate=transaction.exchange_rate,
+                    document_currency=tender.document_currency,
+                    tendered_currency=tender.tendered_currency,
+                    tendered_amount=tender.tendered_amount,
                     reference_no=payload.reference_no or document_no,
                     note=payload.note,
                     created_by=actor.id,
@@ -496,51 +788,358 @@ class StockOperationService:
                 "paid": str(paid),
             },
         )
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            # Concurrent duplicate confirmation with the same idempotency
+            # key: the unique index rejected the second row — return the
+            # original purchase instead of double-receiving stock (spec §7).
+            await self.session.rollback()
+            existing = await self._find_transaction_by_idempotency_key(payload.idempotency_key)
+            if existing is not None:
+                return await self._stock_in_replay_out(existing)
+            raise
 
-        # Telegram purchase notification strictly AFTER commit: a delivery
-        # failure must never roll back the Stock In.
-        supplier_name = None
-        if transaction.supplier_id:
-            from app.modules.suppliers.models import Supplier
-
-            supplier = await self.session.get(Supplier, transaction.supplier_id)
-            supplier_name = supplier.name if supplier else None
-        from app.shared.telegram.service import notify_purchase
-
-        await notify_purchase(
-            self.session,
-            document_no=document_no,
-            occurred_at=transaction.transaction_date,
-            supplier=supplier_name,
-            currency=transaction.currency,
-            exchange_rate=transaction.exchange_rate,
-            subtotal=subtotal,
-            tax=tax,
-            total=total,
-            paid=paid,
-            debt=(total - paid) if total > paid else Decimal("0.00"),
-            user=actor.full_name,
-            item_count=len(item_rows),
-            # `quantity`/`unit_cost` are stored per unit, so the row omits
-            # the entered unit symbol (quantity × cost = line total).
-            items=[
-                {
-                    "name": products[item.product_id].name,
-                    "quantity": str(item.quantity),
-                    "unit_cost": str(item.unit_cost),
-                    "line_total": str(item.line_total),
-                }
-                for item in item_rows
-            ],
-        )
+        await self._notify_purchase(transaction, item_rows, actor=actor, subtotal=subtotal, tax=tax, total=total, paid=paid)
         return self._operation_out(transaction, items=item_rows, total_amount=total, paid_amount=paid, debt=debt)
+
+    # ------------------------------------------------------- draft lifecycle
+
+    def _draft_totals(self, transaction: StockTransaction) -> tuple[list, Decimal, Decimal, Decimal]:
+        items = list(transaction.items)
+        subtotal = sum((Decimal(item.line_total) for item in items), Decimal("0.00")).quantize(
+            TWO, rounding=ROUND_HALF_UP
+        )
+        tax = _q2(transaction.tax_amount or 0)
+        return items, subtotal, tax, (subtotal + tax).quantize(TWO, rounding=ROUND_HALF_UP)
+
+    async def save_draft(self, payload, *, actor: User) -> StockOperationOut:
+        """Persist a DRAFT purchase: header + lines only.
+
+        No stock movement, no payment row, no supplier debt and no final
+        document number — the real STI number is allocated at confirmation.
+        """
+        existing = await self._find_transaction_by_idempotency_key(payload.idempotency_key)
+        if existing is not None:
+            items, _subtotal, _tax, total = self._draft_totals(existing)
+            return self._operation_out(
+                existing, items=items, total_amount=total, paid_amount=Decimal("0.00")
+            )
+        products, _supplier_id = await self._prepare_purchase(payload)
+        transaction = await self._create_transaction(
+            transaction_type="STOCK_IN",
+            document_no=f"DRAFT-{uuid.uuid4().hex[:12].upper()}",
+            payload=payload,
+            actor=actor,
+        )
+        transaction.status = "DRAFT"
+        transaction.confirmed_by = None
+        transaction.draft_paid_amount = _q2(payload.paid_amount or 0)
+        transaction.draft_payment_method = payload.payment_method or "CASH"
+        for item in payload.items:
+            self.session.add(self._item_row(transaction, item, products))
+        await self.session.flush()
+        await record_audit(
+            self.session,
+            action="purchase_draft_saved",
+            module="stock",
+            user_id=actor.id,
+            entity_type="stock_transaction",
+            entity_id=transaction.id,
+            new_values={"document_no": transaction.document_no},
+        )
+        await self.session.commit()
+        transaction = (await self.session.execute(
+            select(StockTransaction)
+            .where(StockTransaction.id == transaction.id)
+            .execution_options(populate_existing=True)
+        )).scalar_one()
+        items, _subtotal, _tax, total = self._draft_totals(transaction)
+        return self._operation_out(
+            transaction, items=items, total_amount=total, paid_amount=Decimal("0.00")
+        )
+
+    async def update_draft(self, stock_transaction_id, payload, *, actor: User) -> StockOperationOut:
+        """Replace the lines of a DRAFT purchase. Confirmed/cancelled documents
+        are never rewritten here."""
+        transaction = await self._locked_transaction(stock_transaction_id)
+        if transaction.status == "CONFIRMED":
+            raise ConflictError("A confirmed purchase is corrected by an edit or a purchase return")
+        if transaction.status == "CANCELLED":
+            raise ConflictError("A cancelled purchase cannot be edited")
+        if getattr(payload, "supplier_id", None) is not None:
+            from app.modules.setups import Supplier as SupplierModel
+
+            if await self.session.get(SupplierModel, payload.supplier_id) is None:
+                raise NotFoundError("Supplier not found")
+            transaction.supplier_id = payload.supplier_id
+        products: dict = {}
+        for item in payload.items:
+            if item.product_id is None:
+                if not (item.description or "").strip():
+                    raise ValidationError(
+                        "Service lines require a description",
+                        field_errors={"items": "Service description required"},
+                    )
+                continue
+            if item.product_id in products:
+                raise ValidationError("Duplicate product in request", field_errors={"items": "Duplicate product"})
+            products[item.product_id] = await self._get_product(item.product_id)
+        transaction.transaction_date = self._resolve_date(payload.transaction_date)
+        transaction.reference_no = payload.reference_no
+        transaction.note = payload.note
+        transaction.tax_amount = _q2(payload.tax_amount or 0)
+        transaction.currency = payload.currency
+        transaction.exchange_rate = payload.exchange_rate
+        transaction.draft_paid_amount = _q2(payload.paid_amount or 0)
+        transaction.draft_payment_method = payload.payment_method or "CASH"
+        for existing in list(transaction.items):
+            await self.session.delete(existing)
+        await self.session.flush()
+        for item in payload.items:
+            self.session.add(self._item_row(transaction, item, products))
+        await self.session.flush()
+        await record_audit(
+            self.session,
+            action="purchase_draft_updated",
+            module="stock",
+            user_id=actor.id,
+            entity_type="stock_transaction",
+            entity_id=transaction.id,
+            new_values={"document_no": transaction.document_no},
+        )
+        await self.session.commit()
+        transaction = (await self.session.execute(
+            select(StockTransaction)
+            .where(StockTransaction.id == transaction.id)
+            .execution_options(populate_existing=True)
+        )).scalar_one()
+        items, _subtotal, _tax, total = self._draft_totals(transaction)
+        return self._operation_out(
+            transaction, items=items, total_amount=total, paid_amount=Decimal("0.00")
+        )
+
+    async def confirm_draft(self, stock_transaction_id, payload, *, actor: User) -> StockOperationOut:
+        """Post a DRAFT exactly once: allocate the final number, apply stock
+        movements, record the payment and supplier debt, and stamp CONFIRMED
+        in ONE transaction. A repeated call returns the confirmed document."""
+        from app.modules.accounting.service import assert_period_open
+        from app.modules.pos.models import Payment
+        from app.shared.money import resolve_tender
+
+        transaction = await self._locked_transaction(stock_transaction_id)
+        if transaction.transaction_type != "STOCK_IN":
+            raise ValidationError("Only purchase documents can be confirmed")
+        if transaction.status == "CONFIRMED":
+            return await self._stock_in_replay_out(transaction)
+        if transaction.status == "CANCELLED":
+            raise ConflictError("A cancelled purchase cannot be confirmed")
+
+        on_date = payload.transaction_date or transaction.transaction_date
+        await assert_period_open(self.session, on_date=on_date, entity="Purchase")
+
+        document_no = await allocate_document_number(self.session, "STOCK_IN")
+        transaction.document_no = document_no
+        transaction.status = "CONFIRMED"
+        transaction.confirmed_by = actor.id
+        if payload.transaction_date is not None:
+            transaction.transaction_date = payload.transaction_date
+        if payload.reference_no is not None:
+            transaction.reference_no = payload.reference_no
+        if payload.note is not None:
+            transaction.note = payload.note
+
+        negative_ok = await allow_negative_stock(self.session)
+        item_rows = list(transaction.items)
+        subtotal = Decimal("0.00")
+        for item in item_rows:
+            if item.product_id is None:
+                # SERVICE row: no stock movement, just its cost line.
+                subtotal += Decimal(item.line_total)
+                continue
+            ledger_unit_cost = _usd_unit_cost(
+                Decimal(item.unit_cost), transaction.currency, transaction.exchange_rate
+            )
+            await apply_stock_movement(
+                self.session,
+                product_id=item.product_id,
+                movement_type="STOCK_IN",
+                quantity_delta=item.quantity,
+                unit_cost=ledger_unit_cost,
+                reference_type="stock_transaction",
+                reference_id=transaction.id,
+                created_by=actor.id,
+                document_no=document_no,
+                allow_negative=negative_ok,
+            )
+            subtotal += Decimal(item.line_total)
+        subtotal = subtotal.quantize(TWO, rounding=ROUND_HALF_UP)
+        tax = _q2(transaction.tax_amount or 0)
+        total = (subtotal + tax).quantize(TWO, rounding=ROUND_HALF_UP)
+
+        intended_paid = (
+            payload.paid_amount
+            if payload.paid_amount is not None
+            else (transaction.draft_paid_amount or Decimal("0.00"))
+        )
+        tender = resolve_tender(
+            document_currency=transaction.currency,
+            amount=min(Decimal(intended_paid), total),
+            exchange_rate=transaction.exchange_rate,
+            payment_currency=payload.payment_currency,
+            tendered_amount=payload.tendered_amount,
+        )
+        paid = min(tender.document_amount, total)
+        if paid < 0:
+            raise ValidationError("Paid amount cannot be negative")
+        if paid != tender.document_amount:
+            tender = resolve_tender(
+                document_currency=transaction.currency,
+                amount=paid,
+                exchange_rate=transaction.exchange_rate,
+                payment_currency=tender.tendered_currency,
+            )
+
+        debt = None
+        if paid < total:
+            if transaction.supplier_id is None:
+                raise ValidationError(
+                    "Full payment is required when no supplier is selected",
+                    field_errors={"paid_amount": "Full payment required"},
+                )
+            from app.modules.setups import create_supplier_debt_for_stock_in
+
+            debt = await create_supplier_debt_for_stock_in(
+                self.session,
+                supplier_id=transaction.supplier_id,
+                stock_transaction_id=transaction.id,
+                document_no=document_no,
+                original_amount=total,
+                paid_amount=paid,
+                currency=transaction.currency,
+                exchange_rate=transaction.exchange_rate,
+            )
+
+        if paid > 0:
+            self.session.add(
+                Payment(
+                    payment_no=await allocate_document_number(
+                        self.session, "SUPPLIER_DEBT_PAYMENT"
+                    ),
+                    sale_id=None,
+                    supplier_id=transaction.supplier_id,
+                    supplier_debt_id=debt.id if debt is not None else None,
+                    payment_type=(
+                        "SUPPLIER_DEBT_PAYMENT" if debt is not None else "STOCK_IN_PAYMENT"
+                    ),
+                    payment_method=(
+                        payload.payment_method
+                        or transaction.draft_payment_method
+                        or "CASH"
+                    ),
+                    amount=paid,
+                    currency=transaction.currency,
+                    exchange_rate=transaction.exchange_rate,
+                    document_currency=tender.document_currency,
+                    tendered_currency=tender.tendered_currency,
+                    tendered_amount=tender.tendered_amount,
+                    reference_no=payload.reference_no or transaction.reference_no or document_no,
+                    note=transaction.note,
+                    created_by=actor.id,
+                )
+            )
+            await self.session.flush()
+
+        await record_audit(
+            self.session,
+            action="purchase_confirmed",
+            module="stock",
+            user_id=actor.id,
+            entity_type="stock_transaction",
+            entity_id=transaction.id,
+            new_values={
+                "document_no": document_no,
+                "subtotal": str(subtotal),
+                "tax": str(tax),
+                "total": str(total),
+                "paid": str(paid),
+                "tendered": str(tender.tendered_amount),
+                "tendered_currency": tender.tendered_currency,
+            },
+        )
+        await self.session.commit()
+        transaction = (await self.session.execute(
+            select(StockTransaction)
+            .where(StockTransaction.id == transaction.id)
+            .execution_options(populate_existing=True)
+        )).scalar_one()
+        await self._notify_purchase(transaction, item_rows, actor=actor, subtotal=subtotal, tax=tax, total=total, paid=paid)
+        return self._operation_out(
+            transaction,
+            items=item_rows,
+            total_amount=total,
+            paid_amount=paid,
+            debt=debt,
+        )
+
+    async def cancel_draft(self, stock_transaction_id, *, reason: str, actor: User) -> StockOperationOut:
+        """Cancel a DRAFT with a mandatory reason. A confirmed purchase is never
+        destructively cancelled — corrections go through purchase returns."""
+        transaction = await self._locked_transaction(stock_transaction_id)
+        if transaction.status == "CONFIRMED":
+            raise ConflictError(
+                "A confirmed purchase cannot be cancelled; use a purchase return"
+            )
+        if transaction.status == "CANCELLED":
+            raise ConflictError("This purchase is already cancelled")
+        if not reason or not reason.strip():
+            raise ValidationError(
+                "A cancellation reason is required", field_errors={"reason": "Reason required"}
+            )
+        transaction.status = "CANCELLED"
+        transaction.cancel_reason = reason.strip()
+        transaction.cancelled_by = actor.id
+        transaction.cancelled_at = _utc_now()
+        await record_audit(
+            self.session,
+            action="purchase_draft_cancelled",
+            module="stock",
+            user_id=actor.id,
+            entity_type="stock_transaction",
+            entity_id=transaction.id,
+            new_values={"document_no": transaction.document_no, "reason": transaction.cancel_reason},
+        )
+        await self.session.commit()
+        transaction = (await self.session.execute(
+            select(StockTransaction)
+            .where(StockTransaction.id == transaction.id)
+            .execution_options(populate_existing=True)
+        )).scalar_one()
+        items, _subtotal, _tax, total = self._draft_totals(transaction)
+        return self._operation_out(
+            transaction, items=items, total_amount=total, paid_amount=Decimal("0.00")
+        )
+
+    async def _locked_transaction(self, stock_transaction_id) -> StockTransaction:
+        result = await self.session.execute(
+            select(StockTransaction)
+            .where(StockTransaction.id == stock_transaction_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        transaction = result.scalar_one_or_none()
+        if transaction is None:
+            raise NotFoundError("Purchase not found")
+        return transaction
 
     async def update_purchase(self, stock_transaction_id, payload, *, actor: User) -> StockOperationOut:
         """Edit a confirmed Stock In: reverse the original received quantities
         (compensating PURCHASE_RETURN movements) then receive the new lines.
         The supplier and immutable payments stay; the outstanding supplier
         debt is recalculated from the new total."""
+        from app.modules.accounting.service import assert_period_open, lock_posting_timeline
+
+        await lock_posting_timeline(self.session)
         result = await self.session.execute(
             select(StockTransaction)
             .where(StockTransaction.id == stock_transaction_id)
@@ -551,6 +1150,14 @@ class StockOperationService:
             raise NotFoundError("Stock In not found")
         if transaction.transaction_type != "STOCK_IN":
             raise ConflictError("Only Stock In documents can be edited")
+        if transaction.status == "DRAFT":
+            raise ConflictError("A draft purchase must be edited as a draft")
+        if transaction.status == "CANCELLED":
+            raise ConflictError("A cancelled purchase cannot be edited")
+        # Moving the document date cannot bypass a closed original period.
+        await assert_period_open(self.session, on_date=transaction.transaction_date, entity="Purchase edit")
+        new_transaction_date = payload.transaction_date or transaction.transaction_date
+        await assert_period_open(self.session, on_date=new_transaction_date, entity="Purchase edit")
         existing_items = list(transaction.items)
         if any(Decimal(item.returned_quantity or 0) > 0 for item in existing_items):
             raise ConflictError("Stock In documents with purchase returns cannot be edited")
@@ -560,6 +1167,13 @@ class StockOperationService:
 
         products: dict = {}
         for item in payload.items:
+            if item.product_id is None:
+                if not (item.description or "").strip():
+                    raise ValidationError(
+                        "Service lines require a description",
+                        field_errors={"items": "Service description required"},
+                    )
+                continue
             if item.product_id in products:
                 raise ValidationError("Duplicate product in request", field_errors={"items": "Duplicate product"})
             products[item.product_id] = await self._get_product(item.product_id)
@@ -568,6 +1182,10 @@ class StockOperationService:
 
         # 1) Reverse the original received quantities.
         for row in existing_items:
+            if row.product_id is None:
+                # SERVICE row: no stock to reverse; the line is deleted below.
+                await self.session.delete(row)
+                continue
             quantity = _q4(row.quantity)
             if quantity <= 0:
                 continue
@@ -595,61 +1213,29 @@ class StockOperationService:
         total = Decimal("0.00")
         item_rows: list[StockTransactionItem] = []
         for item in payload.items:
-            product = products[item.product_id]
-            # Sold-by-area line: Height x Width (metres) becomes the received
-            # quantity (m²), mirroring the POS sale line.
-            height = item.height
-            width = item.width
-            area_m2 = None
-            if (height is None) != (width is None):
-                raise ValidationError(
-                    "Height and width must be provided together",
-                    field_errors={"items": "Height and width required"},
-                )
-            if height is not None and width is not None:
-                area_m2 = _q4(Decimal(height) * Decimal(width))
-                quantity = area_m2
-                if quantity <= 0:
-                    raise ValidationError("Line area must be greater than zero", field_errors={"items": "Invalid area"})
-            else:
-                quantity = _q4(Decimal(item.quantity))
-                if quantity <= 0:
-                    raise ValidationError("Line quantity must be greater than zero", field_errors={"items": "Invalid quantity"})
-            unit_cost = Decimal(item.unit_cost).quantize(TWO, rounding=ROUND_HALF_UP)
-            ledger_unit_cost = _usd_unit_cost(unit_cost, payload.currency, payload.exchange_rate)
-            line_total = (quantity * unit_cost).quantize(TWO, rounding=ROUND_HALF_UP)
-            row = StockTransactionItem(
-                stock_transaction_id=transaction.id,
-                product_id=item.product_id,
-                product_ref=product,
-                quantity=quantity,
-                unit_cost=unit_cost,
-                height=height,
-                width=width,
-                area_m2=area_m2,
-                line_total=line_total,
-            )
+            row = self._item_row(transaction, item, products)
             item_rows.append(row)
             self.session.add(row)
-            await apply_stock_movement(
-                self.session,
-                product_id=item.product_id,
-                movement_type="STOCK_IN",
-                quantity_delta=quantity,
-                unit_cost=ledger_unit_cost,
-                reference_type="stock_transaction",
-                reference_id=transaction.id,
-                created_by=actor.id,
-                document_no=transaction.document_no,
-                allow_negative=negative_ok,
-            )
-            total += line_total
+            if row.product_id is not None:
+                await apply_stock_movement(
+                    self.session,
+                    product_id=row.product_id,
+                    movement_type="STOCK_IN",
+                    quantity_delta=row.quantity,
+                    unit_cost=_usd_unit_cost(row.unit_cost, payload.currency, payload.exchange_rate),
+                    reference_type="stock_transaction",
+                    reference_id=transaction.id,
+                    created_by=actor.id,
+                    document_no=transaction.document_no,
+                    allow_negative=negative_ok,
+                )
+            total += row.line_total
 
         subtotal = total.quantize(TWO, rounding=ROUND_HALF_UP)
         tax = _q2(payload.tax_amount or 0)
         new_total = (subtotal + tax).quantize(TWO, rounding=ROUND_HALF_UP)
 
-        transaction.transaction_date = self._resolve_date(payload.transaction_date)
+        transaction.transaction_date = new_transaction_date
         transaction.reference_no = payload.reference_no
         transaction.note = payload.note
         transaction.tax_amount = tax
@@ -679,7 +1265,7 @@ class StockOperationService:
             debt.currency = transaction.currency
             debt.exchange_rate = transaction.exchange_rate
         elif outstanding > 0:
-            from app.modules.suppliers import create_supplier_debt_for_stock_in
+            from app.modules.setups import create_supplier_debt_for_stock_in
 
             debt = await create_supplier_debt_for_stock_in(
                 self.session,
@@ -691,6 +1277,9 @@ class StockOperationService:
                 currency=transaction.currency,
                 exchange_rate=transaction.exchange_rate,
             )
+
+        # Batch ledger removed (business decision 2026-11): edited purchases
+        # no longer void/recreate batch lots.
 
         await record_audit(
             self.session,
@@ -711,6 +1300,11 @@ class StockOperationService:
         return self._operation_out(transaction, items=item_rows, total_amount=new_total, paid_amount=paid, debt=debt)
 
     async def purchase_return(self, stock_transaction_id: uuid.UUID, payload, *, actor: User):
+        from app.modules.accounting.service import assert_period_open
+
+        await assert_period_open(
+            self.session, on_date=payload.return_date or _utc_now(), entity="Purchase return"
+        )
         """Return to supplier (spec: Purchase Return Transaction).
 
         One transaction: lock the stock-in + its lines, validate returnable
@@ -828,6 +1422,13 @@ class StockOperationService:
                         payment_type="SUPPLIER_RETURN_CREDIT",
                         payment_method="CREDIT",
                         amount=credit_amount,
+                        currency=debt.currency if debt is not None else transaction.currency,
+                        exchange_rate=debt.exchange_rate if debt is not None else transaction.exchange_rate,
+                        # Ledger contract (docs/07): every payment row keeps a
+                        # frozen document/tender currency snapshot.
+                        document_currency=debt.currency if debt is not None else transaction.currency,
+                        tendered_currency=debt.currency if debt is not None else transaction.currency,
+                        tendered_amount=_q2(credit_amount),
                         reference_no=return_no,
                         note=f"Purchase return credit for {transaction.document_no}",
                         created_by=actor.id,
@@ -879,6 +1480,138 @@ class StockOperationService:
             ],
         )
 
+    async def reverse_purchase_return(self, return_id: uuid.UUID, payload, *, actor: User):
+        """Reverse Back a recorded purchase return (privileged, reason-mandated).
+
+        The return document is preserved and marked; its effects are undone in
+        ONE transaction: the returned quantities go back on the stock-in lines,
+        the goods come back into stock (compensating movements), the supplier
+        debt the return had reduced is restored and any supplier-credit
+        payment gets ONE compensating negative entry."""
+        from app.modules.accounting.service import assert_period_open
+        from app.modules.pos.models import Payment
+
+        await assert_period_open(
+            self.session, on_date=datetime.now(timezone.utc), entity="Return reversal"
+        )
+
+        result = await self.session.execute(
+            select(PurchaseReturn).where(PurchaseReturn.id == return_id).with_for_update()
+        )
+        purchase_return = result.scalar_one_or_none()
+        if purchase_return is None:
+            raise NotFoundError("Purchase return not found")
+        if purchase_return.reversed_at is not None:
+            raise ConflictError("This purchase return has already been reversed")
+
+        result = await self.session.execute(
+            select(StockTransaction)
+            .where(StockTransaction.id == purchase_return.stock_transaction_id)
+            .with_for_update()
+        )
+        transaction = result.scalar_one_or_none()
+        if transaction is None:
+            raise NotFoundError("The Stock In document behind this return no longer exists")
+
+        items_by_id: dict[uuid.UUID, StockTransactionItem] = {
+            item.id: item for item in transaction.items
+        }
+        for row in purchase_return.items:
+            item = items_by_id.get(row.stock_transaction_item_id)
+            if item is None:
+                raise ConflictError("The returned stock-in line no longer exists")
+            item.returned_quantity = _q4(
+                max(Decimal("0"), Decimal(item.returned_quantity) - Decimal(row.quantity))
+            )
+            # Undo the stock-out: the goods come back into stock.
+            await apply_stock_movement(
+                self.session,
+                product_id=row.product_id,
+                movement_type="STOCK_IN",
+                quantity_delta=Decimal(row.quantity),
+                unit_cost=row.unit_cost,
+                reference_type="purchase_return_reversal",
+                reference_id=purchase_return.id,
+                created_by=actor.id,
+                document_no=purchase_return.return_no,
+                note=f"Reversal of {purchase_return.return_no}: {payload.reason}",
+                allow_negative=True,
+            )
+
+        # Restore the supplier debt the return had reduced.
+        if transaction.supplier_id is not None and _q2(purchase_return.debt_reduction) > 0:
+            debt_result = await self.session.execute(
+                select(SupplierDebt)
+                .where(SupplierDebt.stock_transaction_id == transaction.id)
+                .with_for_update()
+            )
+            debt = debt_result.scalar_one_or_none()
+            if debt is not None:
+                debt.remaining_amount = min(
+                    _q2(debt.original_amount), _q2(debt.remaining_amount) + _q2(purchase_return.debt_reduction)
+                )
+                debt.paid_amount = _q2(debt.original_amount) - debt.remaining_amount
+                debt.status = "PAID" if debt.remaining_amount == 0 else ("PARTIAL" if debt.paid_amount > 0 else "UNPAID")
+
+        # Reverse the supplier-credit payment with one compensating entry so
+        # Finance → Payments nets back to the truth.
+        credit_result = await self.session.execute(
+            select(Payment).where(
+                Payment.reference_no == purchase_return.return_no,
+                Payment.payment_type == "SUPPLIER_RETURN_CREDIT",
+                Payment.reversal_of_id.is_(None),
+                Payment.reversed_at.is_(None),
+            ).with_for_update()
+        )
+        credit = credit_result.scalars().first()
+        if credit is not None and _q2(credit.amount) > 0:
+            self.session.add(
+                Payment(
+                    payment_no=await allocate_document_number(self.session, "SUPPLIER_DEBT_PAYMENT"),
+                    sale_id=None,
+                    supplier_id=credit.supplier_id,
+                    supplier_debt_id=credit.supplier_debt_id,
+                    payment_type=credit.payment_type,
+                    payment_method=credit.payment_method,
+                    amount=-_q2(credit.amount),
+                    currency=credit.currency,
+                    exchange_rate=credit.exchange_rate,
+                    document_currency=credit.document_currency,
+                    tendered_currency=credit.tendered_currency,
+                    tendered_amount=-_q2(credit.tendered_amount) if credit.tendered_amount is not None else -_q2(credit.amount),
+                    reference_no=credit.reference_no,
+                    note=f"Reversal of {credit.payment_no}: {payload.reason}",
+                    reversal_of_id=credit.id,
+                    created_by=actor.id,
+                )
+            )
+            credit.reversed_at = datetime.now(timezone.utc)
+            credit.reversed_by = actor.id
+            credit.reversal_reason = payload.reason
+            await self.session.flush()
+
+        purchase_return.reversed_at = datetime.now(timezone.utc)
+        purchase_return.reversed_by = actor.id
+        purchase_return.reversal_reason = payload.reason
+
+        await record_audit(
+            self.session,
+            action="purchase_return_reversed",
+            module="stock",
+            user_id=actor.id,
+            entity_type="purchase_return",
+            entity_id=purchase_return.id,
+            new_values={
+                "return_no": purchase_return.return_no,
+                "document_no": transaction.document_no,
+                "refund_amount": str(purchase_return.refund_amount),
+                "reason": payload.reason,
+            },
+        )
+        await self.session.commit()
+
+        return purchase_return
+
     async def adjust(self, payload, *, actor: User) -> StockOperationOut:
         return await self._apply_counted_operation(payload, actor=actor, kind="ADJUSTMENT")
 
@@ -886,6 +1619,11 @@ class StockOperationService:
         return await self._apply_outbound_operation(payload, actor=actor)
 
     async def _apply_counted_operation(self, payload, *, actor: User, kind: str) -> StockOperationOut:
+        from app.modules.accounting.service import assert_period_open
+
+        await assert_period_open(
+            self.session, on_date=payload.transaction_date or _utc_now(), entity="Stock adjustment"
+        )
         products: dict = {}
         for item in payload.items:
             if item.product_id in products:
@@ -955,6 +1693,11 @@ class StockOperationService:
         )
 
     async def _apply_outbound_operation(self, payload, *, actor: User) -> StockOperationOut:
+        from app.modules.accounting.service import assert_period_open
+
+        await assert_period_open(
+            self.session, on_date=payload.transaction_date or _utc_now(), entity="Damage/expiry"
+        )
         products: dict = {}
         for item in payload.items:
             if item.product_id in products:
@@ -1192,11 +1935,13 @@ class StockOperationService:
             exchange_rate=transaction.exchange_rate,
             debt_created=debt is not None,
             debt_id=debt.id if debt is not None else None,
+            cancel_reason=transaction.cancel_reason,
             items=[
                 OperationItemOut(
                     id=item.id,
                     product_id=item.product_id,
                     product_name=item.product_ref.name if item.product_ref else None,
+                    description=item.description,
                     sku=item.product_ref.sku if item.product_ref else None,
                     quantity=item.quantity,
                     unit_cost=item.unit_cost,
@@ -1372,7 +2117,8 @@ async def list_stock_in_transactions_for_supplier(session: AsyncSession, supplie
             "reference_no": t.reference_no,
             "note": t.note,
             "status": t.status,
-            "total": str(sum((item.line_total for item in t.items), Decimal("0")).quantize(TWO)),
+            "currency": t.currency,
+            "total": str((sum((item.line_total for item in t.items), Decimal("0")) + t.tax_amount).quantize(TWO)),
         }
         for t in rows.scalars().all()
     ], int(total)

@@ -101,15 +101,13 @@ export interface AppConfigStock {
   lowStockLevel: number
 }
 
-/** Google Sheets automatic backup settings. */
+/** Local pg_dump backup settings (docs/08). */
 export interface AppConfigBackup {
   enabled: boolean
   /** Backup interval in hours. */
   intervalHours: 1 | 3 | 6 | 12 | 24
-  spreadsheetId: string
-  /** Service-account JSON key, masked once saved. Never log the plaintext key. */
-  serviceAccountJson: string
-  /** True when both a spreadsheet ID and a key are stored. */
+  /** Verified dumps retained (rotation). */
+  keepVersions: number
   configured: boolean
   lastRunAt: string
   lastStatus: string

@@ -4,6 +4,7 @@ import type { EChartsCoreOption } from 'echarts/core'
 import { useAppHeader } from '~/composables/layout/useAppHeader'
 import { usePageSeo } from '~/composables/usePageSeo'
 import { formatMoney } from '~/composables/module/useModule'
+import { formatCompact, formatDate } from '~/utils/format/format-service'
 import { useFinanceRepository } from '~/repositories/index'
 import type { DashboardSummary } from '~/repositories/contracts/entities'
 import { datePickerPopoverContent, parsePickerValue, serializePickerValue } from '~/utils/date-picker'
@@ -163,62 +164,178 @@ const kpiCards = computed(() => {
   ]
 })
 
+/**
+ * Income / Expenses / Customer Debt / Supplier Debt line chart.
+ *
+ * - Income & Expenses aggregate the Finance Report cash ledger per bucket
+ *   (sum). Debt is the outstanding customer/supplier debt at the END of
+ *   each bucket (last day's value — never a sum of daily balances).
+ * - Buckets adapt to the range: daily ≤ 31 points, weekly ≤ ~4 months,
+ *   monthly beyond, keeping the x-axis readable on every width.
+ * - Line colors are theme-independent (500-weight palette) so they hold
+ *   accessible contrast in light and dark mode and match the legend.
+ */
+const LINE_SERIES = [
+  { key: 'income', color: '#3b82f6' },
+  { key: 'expense', color: '#f97316' },
+  { key: 'debt', color: '#a855f7' },
+  { key: 'supplierDebt', color: '#14b8a6' },
+] as const
+
+type ChartRow = { date: string, income: number, expense: number, debt: number, supplierDebt: number }
+
+/** Guard: chart data must never be NaN/Infinity/undefined. */
+const safeAmount = (value: unknown) => {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
+/** Monday-based ISO week start (YYYY-MM-DD), used for weekly bucketing. */
+function weekStart(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`)
+  if (Number.isNaN(d.getTime())) return date
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7))
+  return d.toISOString().slice(0, 10)
+}
+
+function bucketRows(rows: ChartRow[]): Array<{ label: string, tip: string, income: number, expense: number, debt: number, supplierDebt: number }> {
+  if (rows.length === 0) return []
+  const mode = rows.length <= 31 ? 'day' : rows.length <= 120 ? 'week' : 'month'
+  const buckets = new Map<string, { label: string, tip: string, income: number, expense: number, debt: number, supplierDebt: number }>()
+  for (const row of rows) {
+    const key = mode === 'day' ? row.date : mode === 'month' ? row.date.slice(0, 7) : weekStart(row.date)
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      // Full-date tooltip line; weekly buckets show their date span.
+      const tip = mode === 'day'
+        ? formatDate(row.date)
+        : mode === 'month'
+          ? formatDate(`${key}-01`).replace(/\s*[—-]\s*$/, '')
+          : `${formatDate(key)} – ${formatDate(row.date)}`
+      bucket = { label: mode === 'day' ? row.date.slice(5) : key.slice(mode === 'month' ? 2 : 5), tip, income: 0, expense: 0, debt: 0, supplierDebt: 0 }
+      buckets.set(key, bucket)
+    }
+    bucket.income += safeAmount(row.income)
+    bucket.expense += safeAmount(row.expense)
+    // Debt balances = value at bucket end (rows are contiguous ascending days).
+    bucket.debt = safeAmount(row.debt)
+    bucket.supplierDebt = safeAmount(row.supplierDebt)
+  }
+  return [...buckets.values()]
+}
+
 const chartOption = computed<EChartsCoreOption>(() => {
   const summary = chartSummary.value
-  const days = (summary?.incomeByDay || []).map(row => row.date.slice(5))
-  const income = (summary?.incomeByDay || []).map(row => Number(row.amount || 0))
-  const expense = (summary?.expenseByDay || []).map(row => Number(row.amount || 0))
-  return {
-    tooltip: { trigger: 'axis' },
-    legend: { bottom: 0, icon: 'roundRect', itemWidth: 10, itemHeight: 6 },
-    grid: { left: 8, right: 12, top: 16, bottom: 36, containLabel: true },
-    xAxis: { type: 'category', data: days, boundaryGap: false },
-    yAxis: { type: 'value', splitLine: { lineStyle: { opacity: 0.4 } } },
-    series: [
-      { name: t('app.dashboard.income'), type: 'line', smooth: true, showSymbol: false, data: income, lineStyle: { width: 2 }, areaStyle: { opacity: 0.08 } },
-      { name: t('app.dashboard.expense'), type: 'line', smooth: true, showSymbol: false, data: expense, lineStyle: { width: 2 }, areaStyle: { opacity: 0.08 } },
-    ],
+  const rows: ChartRow[] = (summary?.incomeByDay || []).map((row, i) => ({
+    date: row.date,
+    income: safeAmount(summary?.incomeByDay?.[i]?.amount),
+    expense: safeAmount(summary?.expenseByDay?.[i]?.amount),
+    debt: safeAmount(summary?.debtByDay?.[i]?.amount),
+    supplierDebt: safeAmount(summary?.supplierDebtByDay?.[i]?.amount),
+  }))
+  const buckets = bucketRows(rows)
+  const names = {
+    income: t('app.dashboard.income'),
+    expense: t('app.dashboard.expense'),
+    debt: t('app.dashboard.customerDebt'),
+    supplierDebt: t('app.dashboard.supplierDebt'),
   }
+  return {
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'line' },
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [params]
+        const index = (list[0] as { dataIndex?: number } | undefined)?.dataIndex ?? 0
+        const bucket = buckets[index]
+        if (!bucket) return ''
+        const line = (name: string, color: string, value: number) => `<div style="display:flex;align-items:center;gap:6px;justify-content:space-between">`
+            + `<span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${color}"></span>`
+            + `<span style="margin-right:12px">${name}</span><b>${money(value)}</b></div>`
+        return `<div style="font-weight:600;margin-bottom:4px">${bucket.tip}</div>`
+          + line(names.income, LINE_SERIES[0].color, bucket.income)
+          + line(names.expense, LINE_SERIES[1].color, bucket.expense)
+          + line(names.debt, LINE_SERIES[2].color, bucket.debt)
+          + line(names.supplierDebt, LINE_SERIES[3].color, bucket.supplierDebt)
+      },
+    },
+    legend: { bottom: 0, icon: 'plain', itemWidth: 14, itemHeight: 2 },
+    grid: { left: 8, right: 12, top: 32, bottom: 36, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: buckets.map(b => b.label),
+      axisLabel: { hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value',
+      // Start at zero: money series are nonnegative by construction.
+      min: 0,
+      splitLine: { lineStyle: { opacity: 0.4 } },
+      axisLabel: { formatter: (value: number) => formatCompact(value) },
+    },
+    series: LINE_SERIES.map(({ key, color }) => ({
+      name: names[key],
+      type: 'line',
+      data: buckets.map(b => b[key]),
+      itemStyle: { color },
+      lineStyle: { width: 2 },
+      smooth: true,
+      // No data labels on the chart — values stay in the hover tooltip.
+      showSymbol: false,
+    })),
+  }
+})
+
+/** Empty state: nothing at all (no income, expense or debt) in the range. */
+const chartEmpty = computed(() => {
+  const summary = chartSummary.value
+  const rows = summary?.incomeByDay || []
+  if (rows.length === 0) return true
+  const sum = (list: Array<{ amount: number }> | undefined) => (list || []).reduce((acc, r) => acc + safeAmount(r.amount), 0)
+  return (
+    sum(summary?.incomeByDay) === 0
+    && sum(summary?.expenseByDay) === 0
+    && sum(summary?.debtByDay) === 0
+    && sum(summary?.supplierDebtByDay) === 0
+  )
 })
 
 type SummaryRow = { label: string, value: string }
 
 /**
- * Business Summary: the complete system snapshot (spec 2.1.1 / 5.5).
- * Values come from the month-to-date dashboard summary; “—” while loading.
+ * Business Summary rows: financial rows follow the SELECTED chart range (the
+ * chart payload carries the period totals and end-of-period balances), stock
+ * rows are the all-time snapshot. No section labels; "—" while loading.
  */
-const summaryGroups = computed<Array<{ key: string, label: string, rows: SummaryRow[] }>>(() => {
-  const summary = serverSummary.value
+const summaryRows = computed<SummaryRow[]>(() => {
+  const summary = chartSummary.value ?? serverSummary.value
   const dash = '—'
   const row = (label: string, value?: string): SummaryRow => ({ label, value: summary ? value ?? dash : dash })
+  // Balance at the END of the selected range (last bucket), not a sum.
+  const endBalance = (list?: Array<{ amount: number }>) => {
+    const rows = list || []
+    return rows.length ? safeAmount(rows[rows.length - 1]!.amount) : undefined
+  }
   return [
-    {
-      key: 'debts',
-      label: t('app.dashboard.groupDebts'),
-      rows: [
-        row(t('app.dashboard.customerDebt'), summary ? money(summary.customerDebt) : undefined),
-        row(t('app.dashboard.supplierDebt'), summary ? money(summary.supplierDebt) : undefined),
-        row(t('app.dashboard.outstandingDebt'), summary ? money(summary.customerDebt + summary.supplierDebt) : undefined),
-      ],
-    },
-    {
-      key: 'stockHealth',
-      label: t('app.dashboard.groupStockHealth'),
-      rows: [
-        row(t('app.dashboard.productsTotal'), summary ? String(summary.productsTotal) : undefined),
-        row(t('app.dashboard.lowStock'), summary ? String(summary.lowStockCount) : undefined),
-        row(t('app.dashboard.outOfStock'), summary ? String(summary.outOfStockCount) : undefined),
-        row(t('app.dashboard.damageLoss'), summary ? money(summary.damageLoss) : undefined),
-      ],
-    },
-    {
-      key: 'operations',
-      label: t('app.dashboard.groupOperations'),
-      rows: [
-        row(t('app.dashboard.pendingDeliveryNotes'), summary ? String(summary.pendingDeliveryNotes) : undefined),
-      ],
-    },
+    row(t('app.dashboard.income'), summary ? money(summary.income) : undefined),
+    row(t('app.dashboard.expense'), summary ? money(summary.expense) : undefined),
+    // Cash basis: income - expense (both from the same Finance ledger).
+    row(t('app.dashboard.netCash'), summary ? money(Number(summary.income) - Number(summary.expense)) : undefined),
+    row(t('app.dashboard.customerDebt'), summary ? money(endBalance(summary.debtByDay) ?? summary.customerDebt) : undefined),
+    row(t('app.dashboard.supplierDebt'), summary ? money(endBalance(summary.supplierDebtByDay) ?? summary.supplierDebt) : undefined),
+    row(t('app.dashboard.productsTotal'), summary ? String(summary.productsTotal) : undefined),
+    row(t('app.dashboard.lowStock'), summary ? String(summary.lowStockCount) : undefined),
+    row(t('app.dashboard.outOfStock'), summary ? String(summary.outOfStockCount) : undefined),
+    row(t('app.dashboard.damageLoss'), summary ? money(summary.damageLoss) : undefined),
   ]
+})
+/** Card header range caption, DD-MM-YYYY, from the selected chart range. */
+const summaryRangeLabel = computed(() => {
+  const ddmmyyyy = (iso: string) => {
+    const [y, m, d] = iso.split('-')
+    return `${d}-${m}-${y}`
+  }
+  return `(${ddmmyyyy(chartRange.value.start)} → ${ddmmyyyy(chartRange.value.end)})`
 })
 
 function refresh() {
@@ -228,6 +345,8 @@ function refresh() {
 
 <template>
   <div class="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+    <DashboardAppWelcomeBanner />
+
     <DashboardAppKpiSection :cards="kpiCards" :loading="summaryLoading" @refresh="refresh" />
 
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-3">
@@ -303,6 +422,9 @@ class="min-w-0 lg:col-span-2"
         </div>
         <!-- min-h keeps the chart readable on stacked small screens; flex-1 fills
              the remaining viewport height on desktop (autoresize handles resizes). -->
+        <div v-else-if="chartEmpty" class="grid min-h-[240px] flex-1 place-items-center text-sm text-muted">
+          {{ t('app.dashboard.noFinanceInRange') }}
+        </div>
         <div v-else class="min-h-[240px] flex-1">
           <LazyDashboardChart :option="chartOption" :aria-label="t('app.dashboard.chartTitle')" />
         </div>
@@ -310,23 +432,24 @@ class="min-w-0 lg:col-span-2"
 
       <UCard class="min-w-0" :ui="{ root: 'flex flex-col min-h-0', body: 'flex min-h-0 flex-1 flex-col p-3 sm:p-3' }">
         <template #header>
-          <p class="text-sm font-medium text-highlighted">{{ t('app.dashboard.summaryTitle') }}</p>
+          <p class="text-sm font-medium text-highlighted">
+            {{ t('app.dashboard.summaryTitle') }}
+            <span class="font-normal text-muted">{{ summaryRangeLabel }}</span>
+          </p>
         </template>
         <p v-if="summaryError" class="text-xs text-error">{{ summaryError }}</p>
-        <!-- Dense grouped rows; scrolls inside the panel when the list is long. -->
-        <div class="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-          <section v-for="group in summaryGroups" :key="group.key">
-            <p class="mb-1 text-[11px] font-semibold tracking-wide text-dimmed uppercase">{{ group.label }}</p>
-            <ul class="space-y-1.5">
-              <li
-v-for="row in group.rows"
+        <!-- Flat metric rows (no section labels); scrolls inside the panel
+             when the list is long. -->
+        <div class="min-h-0 flex-1 overflow-y-auto pr-1">
+          <ul class="space-y-1.5">
+            <li
+v-for="row in summaryRows"
 :key="row.label"
-                class="flex items-center justify-between gap-2 border-b border-default pb-1.5 text-sm last:border-0 last:pb-0">
-                <span class="text-muted">{{ row.label }}</span>
-                <span class="font-medium tabular-nums text-highlighted">{{ row.value }}</span>
-              </li>
-            </ul>
-          </section>
+              class="flex items-center justify-between gap-2 border-b border-default pb-1.5 text-sm last:border-0 last:pb-0">
+              <span class="text-muted">{{ row.label }}</span>
+              <span class="font-medium tabular-nums text-highlighted">{{ row.value }}</span>
+            </li>
+          </ul>
         </div>
       </UCard>
     </div>

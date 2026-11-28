@@ -12,11 +12,12 @@ from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.auth.models import User
-from app.modules.customers.models import Customer, CustomerDebt
+from app.modules.setups.models import Customer, CustomerDebt
 from app.modules.pos.models import Sale, SaleItem, SaleReturn, SaleReturnItem, Payment
 from app.modules.pos.schemas import (
     POSProductOut,
@@ -59,6 +60,25 @@ def _to_sale_currency(usd_price, exchange_rate) -> Decimal:
 async def get_walk_in_customer(session: AsyncSession) -> Customer | None:
     result = await session.execute(select(Customer).where(Customer.is_walk_in.is_(True)))
     return result.scalar_one_or_none()
+
+
+def _service_item_row(sale_id, item) -> SaleItem:
+    """Manual SERVICE line: description + amount, no product/stock/cost."""
+    quantity = _q4(item.quantity or Decimal("1"))
+    unit_price = _q2(item.unit_price)
+    return SaleItem(
+        sale_id=sale_id,
+        product_id=None,
+        product_name=(item.description or "").strip(),
+        sku=None,
+        height=None,
+        width=None,
+        area_m2=None,
+        quantity=quantity,
+        unit_price=unit_price,
+        unit_cost=Decimal("0.00"),
+        line_total=(quantity * unit_price).quantize(TWO, rounding=ROUND_HALF_UP),
+    )
 
 
 def sale_to_out(
@@ -136,9 +156,20 @@ class POSService:
     # ------------------------------------------------------------------ sale
 
     async def complete_sale(self, payload, *, actor: User) -> SaleOut:
+        from app.modules.accounting.service import assert_period_open
+
+        sale_date = payload.sale_date or datetime.now(timezone.utc)
+        await assert_period_open(self.session, on_date=sale_date, entity="Sale")
+        # Idempotent retry (spec §3.5): a repeated checkout with the same
+        # client key returns the original invoice instead of a duplicate.
+        existing = await self._find_sale_by_idempotency_key(payload.idempotency_key)
+        if existing is not None:
+            return await self.get_sale_out(existing.id)
         customer = await self._resolve_customer(payload)
         products: dict[uuid.UUID, Product] = {}
         for item in payload.items:
+            if item.product_id is None:
+                continue
             if item.product_id in products:
                 raise ValidationError("Duplicate product in cart", field_errors={"items": "Duplicate product"})
             product = await self.products.get(item.product_id)
@@ -154,7 +185,7 @@ class POSService:
         sale = Sale(
             invoice_no=invoice_no,
             customer_id=customer.id,
-            sale_date=payload.sale_date or datetime.now(timezone.utc),
+            sale_date=sale_date,
             cashier_id=actor.id,
             note=payload.note,
             delivery_price=_q2(payload.delivery_price),
@@ -163,6 +194,7 @@ class POSService:
             payment_status="UNPAID",
             currency=payload.currency,
             exchange_rate=payload.exchange_rate,
+            idempotency_key=payload.idempotency_key,
         )
         self.session.add(sale)
         await self.session.flush()
@@ -170,6 +202,13 @@ class POSService:
         subtotal = Decimal("0.00")
         item_rows: list[SaleItem] = []
         for item in payload.items:
+            if item.product_id is None:
+                row = _service_item_row(sale.id, item)
+                self.session.add(row)
+                await self.session.flush()
+                item_rows.append(row)
+                subtotal += row.line_total
+                continue
             product = products[item.product_id]
             quantity = item.quantity
 
@@ -215,6 +254,10 @@ class POSService:
                 unit_price=unit_price,
                 unit_cost=Decimal("0.00"),
                 line_total=line_total,
+                # Area lines bill in m² (no UOM conversion); count lines keep
+                # the selected sale unit for the invoice display.
+                uom_code=None if area_m2 is not None else item.uom_code,
+                uom_factor=None if area_m2 is not None else item.uom_factor,
             )
             self.session.add(provisional)
             await self.session.flush()
@@ -279,6 +322,11 @@ class POSService:
                     reference_no=sale.invoice_no,
                     actor=actor,
                     customer_debt_id=debt.id,
+                    currency=debt.currency,
+                    exchange_rate=debt.exchange_rate,
+                    document_currency=debt.currency,
+                    tendered_currency=debt.currency,
+                    tendered_amount=applied,
                 )
                 await record_audit(
                     self.session,
@@ -296,11 +344,24 @@ class POSService:
                 )
                 remaining_deposit -= applied
 
-        paid_for_sale = max(Decimal("0.00"), min(_q2(payload.amount_received), sale.grand_total))
+        # Tender (single payment in the document currency — split and
+        # mixed-currency checkout removed 2026-11 by business decision).
+        from app.shared.money import resolve_tender
+
+        change_amount = Decimal("0.00")
+        tender = resolve_tender(
+            document_currency=sale.currency,
+            amount=max(Decimal("0.00"), min(_q2(payload.amount_received), sale.grand_total)),
+            exchange_rate=sale.exchange_rate,
+        )
+        paid_for_sale = tender.document_amount
+        if payload.payment_method in ("CASH", "BANK_QR"):
+            change_amount = _q2(
+                max(Decimal("0.00"), payload.amount_received - sale.grand_total)
+            )
         debt_amount = sale.grand_total - paid_for_sale
 
         debt: CustomerDebt | None = None
-        change_amount = Decimal("0.00")
         if debt_amount > 0 and customer.is_walk_in:
             raise ValidationError(
                 "The walk-in customer cannot make a debt purchase",
@@ -339,9 +400,12 @@ class POSService:
                 reference_no=payload.reference_no,
                 actor=actor,
                 customer_debt_id=debt.id if debt else None,
+                currency=sale.currency,
+                exchange_rate=sale.exchange_rate,
+                document_currency=tender.document_currency,
+                tendered_currency=tender.tendered_currency,
+                tendered_amount=tender.tendered_amount,
             )
-        if payload.payment_method in ("CASH", "BANK_QR"):
-            change_amount = _q2(max(Decimal("0.00"), payload.amount_received - sale.grand_total))
 
         await record_audit(
             self.session,
@@ -356,12 +420,22 @@ class POSService:
                 "payment_method": payload.payment_method,
             },
         )
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            # Concurrent duplicate checkout with the same idempotency key:
+            # the unique index rejected the second row — return the original
+            # invoice instead of surfacing an error (spec §7).
+            await self.session.rollback()
+            existing = await self._find_sale_by_idempotency_key(payload.idempotency_key)
+            if existing is not None:
+                return await self.get_sale_out(existing.id)
+            raise
 
         # Telegram sale notification strictly AFTER commit: a notification
-        # failure must never roll back the committed sale. Debt sales notify
-        # through customer debt payments instead (spec §3.6.2).
-        if payload.payment_method in ("CASH", "BANK_QR"):
+        # failure must never roll back the committed sale. Include credit sales
+        # with their saved deposit/debt; later collections remain separate events.
+        if payload.payment_method in ("CASH", "BANK_QR", "CUSTOMER_DEBT"):
             from app.shared.telegram.service import notify_sale
 
             await notify_sale(
@@ -397,6 +471,9 @@ class POSService:
         compensating movements) then re-apply the new lines, quantities and
         prices. The customer and immutable payments are kept;
         the outstanding customer debt is recalculated from the new total."""
+        from app.modules.accounting.service import assert_period_open, lock_posting_timeline
+
+        await lock_posting_timeline(self.session)
         result = await self.session.execute(
             select(Sale).where(Sale.id == sale_id).with_for_update()
         )
@@ -408,17 +485,11 @@ class POSService:
         existing_items = list(sale.items)
         if any(Decimal(item.returned_quantity or 0) > 0 for item in existing_items):
             raise ConflictError("Sales with returns cannot be edited")
-        # Delivery-note items RESTRICT-reference sale_items, so deleting the
-        # old lines would raise a FK violation (500). Reject the edit cleanly.
-        from app.modules.delivery.models import DeliveryNoteItem
-
-        attached = await self.session.execute(
-            select(func.count())
-            .select_from(DeliveryNoteItem)
-            .where(DeliveryNoteItem.sale_item_id.in_([item.id for item in existing_items]))
-        )
-        if int(attached.scalar_one() or 0) > 0:
-            raise ConflictError("Sales with delivery notes cannot be edited")
+        # The invoice's OWN date must sit in an open period — an old invoice
+        # cannot be rewritten just because today's period is open (docs/03).
+        await assert_period_open(self.session, on_date=sale.sale_date, entity="Invoice edit")
+        new_sale_date = payload.sale_date or sale.sale_date
+        await assert_period_open(self.session, on_date=new_sale_date, entity="Invoice edit")
 
         customer = await self.session.get(Customer, sale.customer_id)
         if customer is None:
@@ -426,6 +497,8 @@ class POSService:
 
         products: dict[uuid.UUID, Product] = {}
         for item in payload.items:
+            if item.product_id is None:
+                continue
             if item.product_id in products:
                 raise ValidationError("Duplicate product in cart", field_errors={"items": "Duplicate product"})
             product = await self.products.get(item.product_id)
@@ -441,6 +514,10 @@ class POSService:
         #    movements (the old SALE rows are never mutated), then drop the old
         #    items so the new set can be applied.
         for row in existing_items:
+            if row.product_id is None:
+                # Manual SERVICE line: nothing was taken from stock.
+                await self.session.delete(row)
+                continue
             base_quantity = _q4(row.quantity)
             if base_quantity <= 0:
                 continue
@@ -463,6 +540,13 @@ class POSService:
         subtotal = Decimal("0.00")
         item_rows: list[SaleItem] = []
         for item in payload.items:
+            if item.product_id is None:
+                row = _service_item_row(sale.id, item)
+                self.session.add(row)
+                await self.session.flush()
+                item_rows.append(row)
+                subtotal += row.line_total
+                continue
             product = products[item.product_id]
             quantity = item.quantity
 
@@ -506,12 +590,15 @@ class POSService:
                 unit_price=unit_price,
                 unit_cost=Decimal("0.00"),
                 line_total=line_total,
+                uom_code=None if area_m2 is not None else item.uom_code,
+                uom_factor=None if area_m2 is not None else item.uom_factor,
             )
             self.session.add(provisional)
             await self.session.flush()
             balance = await _lock_balance(self.session, product.id)
             line_cost = _q2(balance.average_cost or product.cost_price)
             provisional.unit_cost = line_cost
+            await self.session.flush()
             await self.session.flush()
             await apply_stock_movement(
                 self.session,
@@ -541,11 +628,22 @@ class POSService:
 
         # 3) Recalculate the outstanding customer debt from the new total.
         #    Recorded payments are immutable, so the already-paid amount stands.
+        #    An invoice correction is NOT a money-out event: when the edit would
+        #    drop the total below what was actually paid, the request is
+        #    rejected instead of auto-creating a refund payment — real refunds
+        #    go through the explicit sales-return/refund workflow (docs/03),
+        #    where the operator chooses the refund method.
         debt_result = await self.session.execute(
             select(CustomerDebt).where(CustomerDebt.sale_id == sale.id).with_for_update()
         )
         debt = debt_result.scalars().first()
         existing_paid = _q2(debt.paid_amount) if debt is not None else _q2(sale.paid_amount)
+        if sale.grand_total < existing_paid:
+            raise ConflictError(
+                "Invoice total cannot be reduced below the recorded paid amount "
+                f"({existing_paid} {sale.currency}); process the difference as an "
+                "approved sales return/refund instead"
+            )
         paid_for_sale = max(Decimal("0.00"), min(existing_paid, sale.grand_total))
         debt_amount = sale.grand_total - paid_for_sale
         if debt_amount > 0 and customer.is_walk_in:
@@ -593,6 +691,141 @@ class POSService:
         await self.session.commit()
         return sale_to_out(sale, customer_name=customer.name, items=item_rows)
 
+    async def reverse_sale_return(self, return_id: uuid.UUID, payload, *, actor: User) -> SaleOut:
+        """Reverse Back a recorded sale return (privileged, reason-mandated).
+
+        The return document is preserved and marked; its effects are undone in
+        ONE transaction: returned quantities go back on the invoice lines, the
+        restocked stock is taken out again (compensating movements), the refund
+        payment gets ONE compensating negative entry, the customer debt
+        balance is restored and the sale status is recomputed."""
+        from app.modules.accounting.service import assert_period_open
+
+        await assert_period_open(self.session, on_date=datetime.now(timezone.utc), entity="Return reversal")
+
+        result = await self.session.execute(
+            select(SaleReturn).where(SaleReturn.id == return_id).with_for_update()
+        )
+        sale_return = result.scalar_one_or_none()
+        if sale_return is None:
+            raise NotFoundError("Sale return not found")
+        if sale_return.reversed_at is not None:
+            raise ConflictError("This sale return has already been reversed")
+
+        result = await self.session.execute(
+            select(Sale).where(Sale.id == sale_return.sale_id).with_for_update()
+        )
+        sale = result.scalar_one_or_none()
+        if sale is None:
+            raise NotFoundError("The invoice behind this return no longer exists")
+
+        return_items = list(sale_return.items)
+        items_by_id = {item.id: item for item in sale.items}
+        for row in return_items:
+            sale_item = items_by_id.get(row.sale_item_id)
+            if sale_item is None:
+                raise ConflictError("The returned invoice line no longer exists")
+            sale_item.returned_quantity = max(
+                Decimal("0"), sale_item.returned_quantity - row.quantity
+            )
+            if row.restock:
+                # Undo the restock: the goods leave stock again.
+                await apply_stock_movement(
+                    self.session,
+                    product_id=row.product_id,
+                    movement_type="SALE",
+                    quantity_delta=-row.quantity,
+                    unit_cost=sale_item.unit_cost,
+                    reference_type="sale_return_reversal",
+                    reference_id=sale_return.id,
+                    created_by=actor.id,
+                    document_no=sale_return.return_no,
+                    note=f"Reversal of {sale_return.return_no}: {payload.reason}",
+                    allow_negative=True,
+                )
+
+        # Reverse the refund payment (money out) with one compensating entry
+        # so Finance → Payments nets back to the truth.
+        refund_result = await self.session.execute(
+            select(Payment).where(
+                Payment.reference_no == sale_return.return_no,
+                Payment.payment_type == "SALE_RETURN_REFUND",
+                Payment.reversal_of_id.is_(None),
+                Payment.reversed_at.is_(None),
+            ).with_for_update()
+        )
+        refund = refund_result.scalars().first()
+        if refund is not None and _q2(refund.amount) > 0:
+            self.session.add(
+                Payment(
+                    payment_no=await allocate_document_number(self.session, "CUSTOMER_DEBT_PAYMENT"),
+                    sale_id=refund.sale_id,
+                    customer_id=refund.customer_id,
+                    payment_type=refund.payment_type,
+                    payment_method=refund.payment_method,
+                    amount=-_q2(refund.amount),
+                    currency=refund.currency,
+                    exchange_rate=refund.exchange_rate,
+                    document_currency=refund.document_currency,
+                    tendered_currency=refund.tendered_currency,
+                    tendered_amount=-_q2(refund.tendered_amount) if refund.tendered_amount is not None else -_q2(refund.amount),
+                    reference_no=refund.reference_no,
+                    note=f"Reversal of {refund.payment_no}: {payload.reason}",
+                    reversal_of_id=refund.id,
+                    created_by=actor.id,
+                )
+            )
+            refund.reversed_at = datetime.now(timezone.utc)
+            refund.reversed_by = actor.id
+            refund.reversal_reason = payload.reason
+            await self.session.flush()
+
+        # Only the non-cash portion reduced debt. Restoring the full return
+        # value would turn its cash refund into a second customer obligation.
+        debt_reduction = max(Decimal("0.00"), _q2(sale_return.refund_amount) - (_q2(refund.amount) if refund else Decimal("0.00")))
+        debt_result = await self.session.execute(
+            select(CustomerDebt).where(CustomerDebt.sale_id == sale.id).with_for_update()
+        )
+        debt = debt_result.scalar_one_or_none()
+        if debt is not None and debt_reduction > 0:
+            debt.remaining_amount = min(
+                _q2(debt.original_amount), _q2(debt.remaining_amount) + debt_reduction
+            )
+            debt.paid_amount = _q2(debt.original_amount) - debt.remaining_amount
+            debt.status = "PAID" if debt.remaining_amount == 0 else ("PARTIAL" if debt.paid_amount > 0 else "UNPAID")
+
+        # Recompute the invoice status from the restored returned quantities.
+        fully_returned = all(
+            item.returned_quantity >= item.quantity for item in sale.items
+        )
+        any_returned = any(
+            Decimal(item.returned_quantity or 0) > 0 for item in sale.items
+        )
+        sale.sale_status = "RETURNED" if fully_returned else ("PARTIAL_RETURN" if any_returned else "COMPLETED")
+
+        sale_return.reversed_at = datetime.now(timezone.utc)
+        sale_return.reversed_by = actor.id
+        sale_return.reversal_reason = payload.reason
+
+        await record_audit(
+            self.session,
+            action="sale_return_reversed",
+            module="pos",
+            user_id=actor.id,
+            entity_type="sale_return",
+            entity_id=sale_return.id,
+            new_values={
+                "return_no": sale_return.return_no,
+                "invoice_no": sale.invoice_no,
+                "refund_amount": str(sale_return.refund_amount),
+                "reason": payload.reason,
+            },
+        )
+        await self.session.commit()
+
+        customer = await self.session.get(Customer, sale.customer_id)
+        return sale_to_out(sale, customer_name=customer.name if customer else None)
+
     async def _resolve_customer(self, payload) -> Customer:
         if payload.customer_id is None:
             walk_in = await get_walk_in_customer(self.session)
@@ -603,6 +836,13 @@ class POSService:
         if customer is None:
             raise NotFoundError("Customer not found")
         return customer
+
+    async def _find_sale_by_idempotency_key(self, key: str | None) -> Sale | None:
+        """The sale already created for this client retry key (or None)."""
+        if not key:
+            return None
+        result = await self.session.execute(select(Sale).where(Sale.idempotency_key == key))
+        return result.scalar_one_or_none()
 
     async def _create_payment(
         self,
@@ -616,6 +856,11 @@ class POSService:
         reference_no,
         actor,
         customer_debt_id=None,
+        currency=None,
+        exchange_rate=None,
+        document_currency=None,
+        tendered_currency=None,
+        tendered_amount=None,
     ) -> Payment:
         payment = Payment(
             payment_no=payment_no,
@@ -625,6 +870,15 @@ class POSService:
             payment_type=payment_type,
             payment_method=payment_method,
             amount=_q2(amount),
+            # Frozen tender currency + KHR-per-USD rate (spec §5.2): the
+            # ledger never re-derives currency from links.
+            currency=currency,
+            exchange_rate=exchange_rate,
+            document_currency=document_currency or currency,
+            tendered_currency=tendered_currency or currency,
+            tendered_amount=(
+                _q2(tendered_amount) if tendered_amount is not None else _q2(amount)
+            ),
             reference_no=reference_no,
             created_by=actor.id,
         )
@@ -639,6 +893,9 @@ class POSService:
         from zoneinfo import ZoneInfo
 
         from app.modules.administration import get_setting_value
+        from app.modules.pos.settlement import current_sale_settlement
+
+        settlement = await current_sale_settlement(self.session, sale.id)
 
         shop_name = await get_setting_value(self.session, "shop", "shop_name", "MJ Printing")
         shop_address = await get_setting_value(self.session, "shop", "address", "")
@@ -674,20 +931,8 @@ class POSService:
         customer_phone = customer_row.phone if customer_row else None
         customer_address = customer_row.address if customer_row else None
 
-        debt_result = await self.session.execute(
-            select(func.coalesce(func.sum(CustomerDebt.remaining_amount), 0)).where(
-                CustomerDebt.sale_id == sale.id
-            )
-        )
-        debt_remaining = Decimal(debt_result.scalar_one())
-
-        method_result = await self.session.execute(
-            select(Payment.payment_method)
-            .where(Payment.sale_id == sale.id, Payment.payment_type == "SALE_PAYMENT")
-            .order_by(Payment.created_at.desc(), Payment.id)
-            .limit(1)
-        )
-        payment_method = method_result.scalar_one_or_none() or (
+        debt_remaining = Decimal(settlement.remaining)
+        payment_method = settlement.method or (
             "CUSTOMER_DEBT" if debt_remaining > 0 else "UNPAID"
         )
 
@@ -727,6 +972,10 @@ class POSService:
                     "area_m2": None if item.area_m2 is None else str(item.area_m2),
                     "quantity": str(item.quantity),
                     "qty": str(item.quantity),
+                    "uom_code": item.uom_code,
+                    "uomCode": item.uom_code,
+                    "uom_factor": None if item.uom_factor is None else str(item.uom_factor),
+                    "uomFactor": None if item.uom_factor is None else str(item.uom_factor),
                     "unit_price": str(item.unit_price),
                     "line_total": str(item.line_total),
                 }
@@ -736,16 +985,16 @@ class POSService:
             "delivery_price": str(sale.delivery_price),
             "deliveryPrice": str(sale.delivery_price),
             "grand_total": str(sale.grand_total),
-            "paid": str(sale.paid_amount),
-            "amount_received": str(sale.paid_amount),
-            "amountReceived": str(sale.paid_amount),
-            "debt": str(sale.debt_amount),
-            "change": str(max(Decimal("0"), sale.paid_amount - (sale.grand_total - sale.debt_amount)))
-            if sale.debt_amount == 0
+            "paid": str(settlement.paid),
+            "amount_received": str(settlement.paid),
+            "amountReceived": str(settlement.paid),
+            "debt": str(debt_remaining),
+            "change": str(max(Decimal("0"), settlement.paid - (sale.grand_total - debt_remaining)))
+            if debt_remaining == 0
             else "0.00",
             "debt_remaining": str(debt_remaining),
             "payment_method": payment_method,
-            "payment_status": sale.payment_status,
+            "payment_status": settlement.status,
             "note": sale.note,
             "receipt_ready_for_print": True,
         }
@@ -765,13 +1014,18 @@ class POSService:
         sale = await self.get_sale(sale_id)
         customer_name: str | None = None
         if sale.customer_id is not None:
-            from app.modules.customers.models import Customer
+            from app.modules.setups.models import Customer
 
             result = await self.session.execute(
                 select(Customer.name).where(Customer.id == sale.customer_id)
             )
             customer_name = result.scalar_one_or_none()
-        return sale_to_out(sale, customer_name=customer_name)
+        from app.modules.pos.settlement import current_sale_settlement
+
+        settlement = await current_sale_settlement(self.session, sale.id)
+        return sale_to_out(sale, customer_name=customer_name).model_copy(update={
+            "paid_amount": settlement.paid, "debt_amount": settlement.remaining, "payment_status": settlement.status,
+        })
 
     async def list_sales(self, *, q, customer_id, start, end, page, limit):
         from app.shared.pagination.params import parse_date_range
@@ -801,6 +1055,13 @@ class POSService:
     # ---------------------------------------------------------------- return
 
     async def return_sale(self, sale_id: uuid.UUID, payload, *, actor: User) -> SaleReturnOut:
+        from app.modules.accounting.service import assert_period_open
+
+        await assert_period_open(
+            self.session,
+            on_date=payload.return_date or datetime.now(timezone.utc),
+            entity="Sale return",
+        )
         # Lock the sale row so concurrent returns (and sale edits) serialize;
         # without it two requests could both read the same returned_quantity
         # and over-return stock/refunds.
@@ -847,23 +1108,27 @@ class POSService:
         await self.session.flush()
 
         refund_total = Decimal("0.00")
+        restock_value = Decimal("0.00")
         out_items: list[SaleReturnItem] = []
         for return_item in payload.items:
             sale_item = items_by_id[return_item.sale_item_id]
             refund = _q2(sale_item.line_total * return_item.quantity / sale_item.quantity)
+            # A manual SERVICE line never touched stock, so it can never restock.
+            restock = return_item.restock and sale_item.product_id is not None
             row = SaleReturnItem(
                 sale_return_id=sale_return.id,
                 sale_item_id=sale_item.id,
                 product_id=sale_item.product_id,
                 quantity=return_item.quantity,
                 refund_amount=refund,
-                restock=return_item.restock,
+                restock=restock,
             )
             out_items.append(row)
             self.session.add(row)
             sale_item.returned_quantity = sale_item.returned_quantity + return_item.quantity
-            if return_item.restock:
+            if restock:
                 base_return = _q4(Decimal(return_item.quantity))
+                restock_value += sale_item.unit_cost * base_return
                 await apply_stock_movement(
                     self.session,
                     product_id=sale_item.product_id,
@@ -880,15 +1145,34 @@ class POSService:
         sale_return.refund_amount = _q2(refund_total)
 
         # A returned sale reduces what the customer still owes.
+        debt_reduction = Decimal("0.00")
         debt_result = await self.session.execute(
             select(CustomerDebt).where(CustomerDebt.sale_id == sale.id).with_for_update()
         )
         debt = debt_result.scalar_one_or_none()
         if debt is not None and debt.remaining_amount > 0:
-            reduction = min(sale_return.refund_amount, debt.remaining_amount)
-            debt.remaining_amount = debt.remaining_amount - reduction
+            debt_reduction = min(sale_return.refund_amount, debt.remaining_amount)
+            debt.remaining_amount = debt.remaining_amount - debt_reduction
             debt.paid_amount = debt.original_amount - debt.remaining_amount
             debt.status = "PAID" if debt.remaining_amount == 0 else "PARTIAL"
+
+        # Refund beyond the open debt (fully / partially paid sale) is money
+        # out: an immutable refund payment so the Finance ledger reconciles
+        # (spec §3.6 returns, §5 central payment engine).
+        cash_refund = _q2(sale_return.refund_amount - debt_reduction)
+        if cash_refund > 0:
+            await self._create_payment(
+                payment_no=await allocate_document_number(self.session, "CUSTOMER_DEBT_PAYMENT"),
+                sale_id=sale.id,
+                customer_id=sale.customer_id,
+                payment_type="SALE_RETURN_REFUND",
+                payment_method=payload.refund_method,
+                amount=cash_refund,
+                reference_no=return_no,
+                actor=actor,
+                currency=sale.currency,
+                exchange_rate=sale.exchange_rate,
+            )
 
         fully_returned = all(
             item.returned_quantity >= item.quantity for item in sale.items

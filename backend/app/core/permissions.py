@@ -10,20 +10,24 @@ PERMISSION_CATALOG: dict[str, tuple[str, ...]] = {
     "dashboard": ("view", "view_profit"),
     "category": ("view", "create", "update", "delete"),
     "brand": ("view", "create", "update", "delete"),
-    "stock": ("view", "in", "adjust", "damage"),
+    "uom": ("view", "create", "update", "delete"),
+    "stock": ("view", "in", "adjust", "damage", "return_reverse"),
     "product": ("create", "update", "delete"),
     "supplier": ("view", "create", "update", "delete", "debt.pay"),
-    "pos": ("access", "debt_sale", "print"),
+    "pos": ("access", "debt_sale", "print", "return_reverse"),
+    # Payment correction (docs/05): reverse an erroneous immutable payment.
+    "payment": ("reverse",),
     "customer": ("view", "create", "update", "delete", "debt.pay"),
-    "delivery": ("view", "create", "update", "confirm", "deliver", "cancel"),
     "report": ("sales", "purchase", "customer_debt", "supplier_debt", "finance"),
     "expense": ("create",),  # Add Expense on Finance Report only (no Expense page)
+    "accounting_period": ("create",),
     "user": ("view", "create", "update", "delete"),
     "role": ("view", "create", "update", "delete"),
     "sequence": ("view", "create", "update", "delete"),
     "audit": ("view",),
     "settings": ("view", "update"),
     "backup": ("run", "restore"),
+    # delivery / archive ship with their modules (docs/03, docs/06).
 }
 
 # Legacy `*.manage` codes expand to CRUD so older role rows keep working.
@@ -77,6 +81,8 @@ def normalize_role_permissions(values: Iterable[str] | None, *, allow_wildcard: 
     if unknown:
         raise ValueError(f"Unknown permissions: {', '.join(unknown)}")
     granted = set(normalized)
+    if "accounting_period.create" in granted:
+        granted.add("report.finance")
     for permission in normalized:
         if permission.count(".") < 1:
             continue

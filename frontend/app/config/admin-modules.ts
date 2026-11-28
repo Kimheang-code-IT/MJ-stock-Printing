@@ -54,7 +54,6 @@ export const adminModules: ModuleConfig[] = [
       col('email', 'Email', 'អ៊ីមែល'),
       col('role', 'Role', 'តួនាទី', { labelKey: 'core.fields.roleAssignments' }),
       col('telegramName', 'Telegram', 'Telegram'),
-      col('status', 'Status', 'ស្ថានភាព'),
       col('lastLogin', 'Last Login', 'ចូលចុងក្រោយ'),
     ],
     fields: [
@@ -103,7 +102,6 @@ export const adminModules: ModuleConfig[] = [
       col('description', 'Description', 'បរិយាយ', { labelKey: 'core.fields.description' }),
       col('userCount', 'Users', 'អ្នកប្រើ'),
       col('permissionCount', 'Permissions', 'សិទ្ធិ'),
-      col('status', 'Status', 'ស្ថានភាព'),
     ],
     fields: [
       f('name', 'Role name', 'ឈ្មោះតួនាទី', 'Main information', 'ព័ត៌មានទូទៅ', 'text', undefined, {
@@ -137,7 +135,6 @@ export const adminModules: ModuleConfig[] = [
       col('prefix', 'Prefix', 'បុព្វបទ'),
       col('paddingLength', 'Padding Length', 'ប្រវែងលេខ'),
       col('nextNumberPreview', 'Next Number Preview', 'លេខបន្ទាប់'),
-      col('status', 'Status', 'ស្ថានភាព'),
     ],
     fields: [
       f('documentType', 'Document Type', 'ប្រភេទឯកសារ', 'General', 'ទូទៅ', 'select', DEFAULT_DOCUMENT_SEQUENCE_TYPES, {

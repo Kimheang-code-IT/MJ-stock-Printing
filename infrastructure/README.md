@@ -5,8 +5,8 @@ the Compose files, the `.env` templates, the Windows launchers, and the helper
 scripts. The application code stays in `../backend` and `../frontend`; the
 Compose files build from those folders.
 
-- `docker-compose.yml` — the **single** stack (`mj-stock-management-db`, `mj-stock-management-redis`, `mj-stock-management-api`, `mj-stock-management-frontend`, `mj-stock-management-telegram-bot`).
-- `.env.local.example` — template for the local-only run (recommended).
+- `docker-compose.yml` — the **single** stack (exactly four containers: `mj-stock-management-db`, `mj-stock-management-redis`, `mj-stock-management-api`, `mj-stock-management-frontend`). No MinIO, no RabbitMQ, no Celery workers, no standalone Telegram bot container.
+- `.env.example` — template; `First Time Setup.bat` creates the real `.env` from it.
 - `Start MJ.bat` / `Stop MJ.bat` — one-click daily use.
 - `First Time Setup.bat` — first run (creates `.env`, builds, starts).
 - `scripts/` — PowerShell helpers (see the bottom of this file).
@@ -47,6 +47,22 @@ the host at all — they stay on the internal Docker network.
 (which checks PostgreSQL and Redis) before opening the browser, so it is safe
 to double-click right after logging in.
 
+To create the Desktop app shortcut and enable sign-in startup, run once in PowerShell:
+
+```powershell
+Set-Location 'D:\freelancer\MJ Stock Manament'
+& '.\infrastructure\scripts\mj\install-desktop-shortcut.bat'
+& '.\infrastructure\scripts\mj\install-autostart.bat'
+```
+
+Both launchers start Docker Desktop from its standard installation location if
+needed, run `docker compose up -d` without a rebuild, wait for readiness, then
+open MJ Printing in an Edge/Chrome app window (default-browser fallback).
+The first installation/build must already be complete. For Docker Desktop in a
+custom location, enable its own **Start Docker Desktop when you sign in** option.
+Startup diagnostics are in `%TEMP%\mj-autostart.log`. To disable sign-in startup,
+run `infrastructure\scripts\mj\remove-autostart.bat`; the Desktop shortcut remains.
+
 ## 3. Configuration (`infrastructure\.env`)
 
 `init-env.ps1` fills the secrets for you. The settings you may change:
@@ -56,6 +72,8 @@ to double-click right after logging in.
 | `FRONTEND_PORT` | host port for the app (default `80`). |
 | `FRONTEND_BIND` | `127.0.0.1` = this PC only (default); set a LAN IP or `0.0.0.0` for LAN access. |
 | `TELEGRAM_BOT_TOKEN` | optional; leave empty to disable Telegram. |
+| `DATA_DIR` | host folder for uploads + backups (default: `infrastructure/data`); set an absolute path (e.g. `D:\mj-data`) for a dedicated data drive. |
+| `KEEP_VERSIONS` | verified pg_dump backups retained (default `7`). |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | unused at startup; kept only for an explicit `python -m app.seed` run. |
 | `COMPOSE_PROJECT_NAME` | defaults to `mj-stock-management`; set to `stockmanagement` only to reuse very old volumes. |
 
@@ -68,20 +86,56 @@ if you keep `ENVIRONMENT=production`.
 
 ## 4. Data, backups and reset
 
-PostgreSQL data, Redis data and uploaded images live in Docker **named
-volumes** (`mj-stock-management-pgdata`, `mj-stock-management-redisdata`, `mj-stock-management-mediadata`) —
-they survive `Stop MJ.bat` and image rebuilds.
+PostgreSQL data and Redis data live in Docker **named volumes**
+(`mj-stock-management-pgdata`, `mj-stock-management-redisdata`) — they survive
+`Stop MJ.bat` and image rebuilds. **Uploaded files (product/brand images,
+logos) and pg_dump backups live in HOST folders** via bind mounts:
 
-Back up the database:
+```text
+data/                       # repository root (or DATA_DIR)
+├── uploads/
+│   ├── images/products/
+│   ├── images/brands/
+│   └── images/business/
+└── backups/
+    └── *.dump + *.json manifests
+```
+
+`DATA_DIR` in `.env` moves both folders to another location (e.g. a dedicated
+data drive). The folders are created by the install/start scripts; bind mounts
+use `create_host_path: false` so a wrong path fails loudly instead of
+mounting nothing.
+
+**Verified local backups (recommended).** The API writes one custom-format
+`pg_dump` into `data/backups` per run (Settings → backup card → *Run now*),
+verifies it with `pg_restore --list`, writes a `.json` manifest with the
+SHA-256 checksum, and rotates (default keeps the newest **7**). From the host
+(server/client major versions always match inside the DB container):
+
+```powershell
+.\local-backups.ps1              # backup + rotate + keep N
+.\local-backups.ps1 -Verify      # verify the newest dump only
+```
+
+Restore (always **manual** — the app never overwrites a running database):
+```powershell
+docker compose stop mj-stock-management-api mj-stock-management-frontend
+Get-Content backup.sql | docker compose exec -T mj-stock-management-db psql -U mj mj
+# or, for the custom-format dumps:
+type mj-backup-manual-....dump | docker compose exec -T mj-stock-management-db pg_restore -U mj -d mj --clean --if-exists
+docker compose start mj-stock-management-api mj-stock-management-frontend
+```
+
+Quick plain dump (undocumented legacy path, still works):
 ```powershell
 docker compose exec -T mj-stock-management-db pg_dump -U mj mj > backup.sql
 ```
-Restore:
-```powershell
-Get-Content backup.sql | docker compose exec -T mj-stock-management-db psql -U mj mj
-```
-Uploaded images are in the `mj-stock-management-mediadata` volume. To erase everything and
-start over (destructive):
+
+**Copy a backup off this machine.** Local files do not protect against disk
+failure — copy `data/backups/*.dump` (+ their `.json` manifests) to an
+external USB drive / second disk / a trusted network share regularly, and keep
+the rotation independent (a failed copy must never delete the primary).
+Erase everything and start over (destructive):
 ```powershell
 docker compose -f docker-compose.yml down -v
 ```
@@ -126,8 +180,10 @@ docker compose logs -f mj-stock-management-api mj-stock-management-frontend # fo
 docker compose config --quiet       # validate config
 ```
 
-There is one Compose file — `docker-compose.yml`. It runs only `mj-stock-management-db`,
-`mj-stock-management-redis`, `mj-stock-management-api`, `mj-stock-management-frontend`
-and `mj-stock-management-telegram-bot` (no RabbitMQ, no Celery workers: scheduled
-jobs run inside the API process). To use prebuilt registry images instead of a
-local build, set `IMAGE_REGISTRY`, `IMAGE_TAG` and `PULL_POLICY=always` in `.env`.
+There is one Compose file — `docker-compose.yml`. It runs exactly four
+containers: `mj-stock-management-db`, `mj-stock-management-redis`,
+`mj-stock-management-api`, `mj-stock-management-frontend` (no MinIO, no
+RabbitMQ, no Celery workers, no standalone Telegram bot container: scheduled
+jobs and Telegram delivery run inside the API process). To use prebuilt
+registry images instead of a local build, set `IMAGE_REGISTRY`, `IMAGE_TAG`
+and `PULL_POLICY=always` in `.env`.

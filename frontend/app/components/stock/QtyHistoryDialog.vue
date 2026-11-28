@@ -138,7 +138,7 @@ function openAdd() {
   if (addKind.value === 'stock_in') {
     const productId = String(productRecord.value.id || '')
     open.value = false
-    void navigateTo({ path: '/reports/purchases/new', query: productId ? { productId } : {} })
+    void navigateTo({ path: '/inventory/purchases/new', query: productId ? { productId } : {} })
     return
   }
   addQuantity.value = undefined

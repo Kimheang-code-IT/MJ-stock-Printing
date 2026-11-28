@@ -11,6 +11,7 @@ import type {
   FinanceSummary,
   PosCommandRepository,
   PosCompleteSaleInput,
+  PurchaseLineInput,
   ProductCostHistoryRow,
   ProductHistoryRow,
   SaleDetail,
@@ -22,7 +23,6 @@ import type {
 } from '~/repositories/contracts/entities'
 import { ApiEndpoints, CollectionEndpoints, type ApiCollection } from '~/utils/constants/api-endpoints'
 import { documentSequencePreview } from '~/utils/document-sequences'
-import { normalizeDeliveryStatusInput } from '~/utils/delivery/notes'
 import { flatKeysToPermissionRows, permissionRowsToFlatKeys } from '~/utils/role/permissions'
 import { mediaObjectKey } from '~/utils/security/url'
 
@@ -163,6 +163,8 @@ function adaptAuditLogOut(row: Record<string, unknown>): Record<string, unknown>
 }
 
 function adaptProductOut(row: Record<string, unknown>): Record<string, unknown> {
+  const rawPrices = (row.uomPrices ?? row.uom_prices ?? []) as Record<string, unknown>[]
+  const baseUomCode = row.baseUomCode ?? row.base_uom_code ?? ''
   return {
     ...row,
     id: asRecordId(row.id),
@@ -174,9 +176,34 @@ function adaptProductOut(row: Record<string, unknown>): Record<string, unknown> 
     category: row.category ?? row.category_name ?? '',
     brand: row.brand ?? row.brand_name ?? '',
     supplier: row.supplier ?? row.supplier_name ?? '',
+    baseUomId: asRecordId(row.baseUomId ?? row.base_uom_id) || null,
+    baseUomCode,
+    baseUomSymbol: row.baseUomSymbol ?? row.base_uom_symbol ?? '',
+    purchaseUomId: asRecordId(row.purchaseUomId ?? row.purchase_uom_id) || null,
+    saleUomId: asRecordId(row.saleUomId ?? row.sale_uom_id) || null,
+    uomPrices: (Array.isArray(rawPrices) ? rawPrices : []).map(price => ({
+      id: asRecordId(price.id),
+      uomId: asRecordId(price.uomId ?? price.uom_id),
+      uomCode: price.uomCode ?? price.uom_code ?? '',
+      uomName: price.uomName ?? price.uom_name ?? '',
+      factorToBase: price.factorToBase ?? price.factor_to_base ?? 1,
+      salePrice: price.salePrice ?? price.sale_price ?? 0,
+      isDefaultSale: (price.isDefaultSale ?? price.is_default_sale) ? 'true' : 'false',
+    })),
+    // UOM tab rows: 1 Base UOM = Factor × Convert To UOM, so the UI factor is
+    // the INVERSE of the stored factor_to_base (base units per convert unit).
+    uomConversions: (Array.isArray(rawPrices) ? rawPrices : []).map((price) => {
+      const factorToBase = Number(price.factorToBase ?? price.factor_to_base ?? 1)
+      return {
+        baseUom: baseUomCode,
+        toUomId: asRecordId(price.uomId ?? price.uom_id) || null,
+        factor: factorToBase > 0 ? Number((1 / factorToBase).toFixed(12)) : 1,
+      }
+    }),
     costPrice: row.costPrice ?? row.cost_price,
     salePrice: row.salePrice ?? row.selling_price,
     minimumStock: row.minimumStock ?? row.minimum_stock,
+    openingStock: row.openingStock ?? row.opening_stock ?? 0,
     stockInQty: row.stockInQty ?? row.stock_in_qty,
     stockOutQty: row.stockOutQty ?? row.stock_out_qty,
     damageQty: row.damageQty ?? row.damage_qty,
@@ -207,9 +234,44 @@ function adaptProductIn(input: Record<string, unknown>): Record<string, unknown>
   if (input.categoryId != null) output.category_id = asRecordId(input.categoryId) || null
   if (input.brandId != null) output.brand_id = asRecordId(input.brandId) || null
   if (input.supplierId != null) output.supplier_id = asRecordId(input.supplierId) || null
+  if (input.baseUomId !== undefined) output.base_uom_id = asRecordId(input.baseUomId) || null
+  if (input.purchaseUomId !== undefined) output.purchase_uom_id = asRecordId(input.purchaseUomId) || null
+  if (input.saleUomId !== undefined) output.sale_uom_id = asRecordId(input.saleUomId) || null
+  if (Array.isArray(input.uomConversions)) {
+    // UOM tab rows: 1 Base UOM = Factor × Convert To UOM → the backend's
+    // factor_to_base (base units per convert unit) is the INVERSE factor.
+    // Conversion-only rows carry no own price (POS derives it from the base
+    // price × factor); prices previously stored for the same UOM are kept.
+    const loadedPrices = Array.isArray(input.uomPrices)
+      ? input.uomPrices as Record<string, unknown>[]
+      : []
+    const priceByUom = new Map(loadedPrices.map(price => [String(asRecordId(price.uomId) || ''), price]))
+    output.uom_prices = (input.uomConversions as Record<string, unknown>[])
+      .filter(row => row && row.toUomId)
+      .map((row) => {
+        const previous = priceByUom.get(String(asRecordId(row.toUomId) || ''))
+        return {
+          uom_id: asRecordId(row.toUomId),
+          factor_to_base: 1 / Number(row.factor ?? 1),
+          sale_price: previous ? Number(previous.salePrice ?? 0) : 0,
+          is_default_sale: previous ? previous.isDefaultSale === true || previous.isDefaultSale === 'true' : false,
+        }
+      })
+  }
+  else if (Array.isArray(input.uomPrices)) {
+    output.uom_prices = (input.uomPrices as Record<string, unknown>[])
+      .filter(price => price && price.uomId)
+      .map(price => ({
+        uom_id: asRecordId(price.uomId),
+        factor_to_base: Number(price.factorToBase ?? 1),
+        sale_price: Number(price.salePrice ?? 0),
+        is_default_sale: price.isDefaultSale === true || price.isDefaultSale === 'true',
+      }))
+  }
   if (input.costPrice != null) output.cost_price = Number(input.costPrice)
   if (input.salePrice != null) output.salePrice = Number(input.salePrice)
   if (input.minimumStock != null) output.minimum_stock = Number(input.minimumStock)
+  if (input.openingStock != null && input.openingStock !== '') output.opening_stock = Number(input.openingStock)
   if (input.note != null) output.note = input.note
   // imageObjectKey is the stored object key; the form's image field (imageUrl)
   // holds the uploaded key or the resolved media URL. data:/http: URLs are
@@ -235,6 +297,7 @@ function adaptProductIn(input: Record<string, unknown>): Record<string, unknown>
  *  Credit→CUSTOMER_DEBT (documented on the backend SaleCreateRequest). */
 const POS_PAYMENT_METHOD_MAP: Record<string, string> = {
   Cash: 'CASH',
+  Bank: 'BANK_QR',
   Card: 'BANK_QR',
   'Mobile Payment': 'BANK_QR',
   'Bank Transfer': 'BANK_QR',
@@ -248,6 +311,7 @@ function canonicalPaymentMethod(method: unknown): string {
 /** UI payment labels → canonical Finance expense methods (CASH|BANK_QR|CARD|OTHER). */
 const EXPENSE_PAYMENT_METHOD_MAP: Record<string, string> = {
   Cash: 'CASH',
+  Bank: 'BANK_QR',
   Card: 'CARD',
   'Mobile Payment': 'BANK_QR',
   'Bank Transfer': 'OTHER',
@@ -264,7 +328,48 @@ function statusToUiDialect(value: unknown): unknown {
   return value
 }
 
+/** UOM create/update payload: empty base UOM clears, sane factor/precision defaults. */
+function adaptUomIn(input: Record<string, unknown>): Record<string, unknown> {
+  const output = stripUiOnlyFields(input)
+  if ('baseUomId' in output) output.base_uom_id = asRecordId(output.baseUomId) || null
+  const factor = Number(output.conversion_factor ?? output.conversionFactor)
+  output.conversion_factor = Number.isFinite(factor) && factor > 0 ? factor : 1
+  const precision = Number(output.decimal_precision ?? output.decimalPrecision)
+  output.decimal_precision = Number.isFinite(precision) && precision >= 0 ? precision : 2
+  return output
+}
+
+function adaptUomOut(row: Record<string, unknown>): Record<string, unknown> {
+  const baseUomId = row.baseUomId ?? row.base_uom_id ?? null
+  const isBase = Boolean(row.isBase ?? row.is_base ?? baseUomId == null)
+  return {
+    ...row,
+    id: asRecordId(row.id),
+    code: String(row.code ?? ''),
+    name: String(row.name ?? ''),
+    symbol: String(row.symbol ?? ''),
+    category: String(row.category ?? ''),
+    baseUomId: asRecordId(baseUomId) || null,
+    baseUomCode: row.baseUomCode ?? row.base_uom_code ?? null,
+    conversionFactor: row.conversionFactor ?? row.conversion_factor ?? 1,
+    decimalPrecision: row.decimalPrecision ?? row.decimal_precision ?? 2,
+    isBase,
+    productUsageCount: Number(row.productUsageCount ?? row.product_usage_count ?? 0),
+    status: statusToUiDialect(row.status),
+  }
+}
+
 function adaptEntityOut(collection: ApiCollection, row: Record<string, unknown>): Record<string, unknown> {
+  if (collection === 'accountingPeriods') return {
+    ...row,
+    id: String(row.id || ''),
+    periodName: row.period_name ?? row.periodName ?? '',
+    startDate: row.start_date ?? row.startDate ?? '',
+    endDate: row.end_date ?? row.endDate ?? '',
+    closedAt: row.closed_at ?? row.closedAt ?? null,
+    closedBy: row.closed_by_name ?? row.closedBy ?? '',
+    createdAt: row.created_at ?? row.createdAt ?? '',
+  }
   if (collection === 'users') return adaptUserOut(row)
   if (collection === 'roles') return adaptRoleOut(row)
   if (collection === 'auditLogs') return adaptAuditLogOut(row)
@@ -272,15 +377,16 @@ function adaptEntityOut(collection: ApiCollection, row: Record<string, unknown>)
   if (collection === 'categories' || collection === 'brands') {
     return { ...row, status: statusToUiDialect(row.status) }
   }
+  if (collection === 'uoms') return adaptUomOut(row)
   if (collection === 'customers' || collection === 'suppliers') return adaptPartyLocationOut(row)
   if (collection === 'customerDebts') return adaptCustomerDebtOut(row)
   if (collection === 'supplierDebts') return adaptSupplierDebtOut(row)
-  if (collection === 'deliveryNotes') return adaptDeliveryNoteOut(row)
   if (collection === 'stockMovements') return adaptStockMovementOut(row)
   if (collection === 'sales') return adaptSalesReportLine(row)
   if (collection === 'stockIns') return adaptPurchaseReportLine(row)
   if (collection === 'saleReturns') return adaptSaleReturnRow(row)
   if (collection === 'purchaseReturns') return adaptPurchaseReturnRow(row)
+  if (collection === 'payments') return adaptPaymentLedgerRow(row)
   if (collection === 'documentSequences') return adaptDocumentSequenceOut(row)
   return row
 }
@@ -326,6 +432,10 @@ function adaptSaleReturnRow(row: Record<string, unknown>): Record<string, unknow
     restockedQuantity: q4(row.restocked_quantity ?? row.restockedQuantity),
     reason: String(row.reason ?? ''),
     user: String(row.user_name ?? row.user ?? ''),
+    // Reverse Back audit snapshot (NULL until the return is reversed).
+    reversedAt: row.reversed_at ?? row.reversedAt ?? null,
+    reversalReason: row.reversal_reason ?? row.reversalReason ?? null,
+    reversalLabel: (row.reversed_at ?? row.reversedAt) ? 'Reversed' : '',
   }
 }
 
@@ -341,63 +451,51 @@ function adaptPurchaseReturnRow(row: Record<string, unknown>): Record<string, un
     supplier: String(row.supplier_name ?? row.supplier ?? ''),
     itemCount: Number(row.item_count ?? row.itemCount ?? 0),
     refundAmount: q2(row.refund_amount ?? row.refundAmount),
-    debtReduction: q2(row.debt_reduction ?? row.debtReduction),
-    creditAmount: q2(row.credit_amount ?? row.creditAmount),
     reason: String(row.reason ?? ''),
     user: String(row.user_name ?? row.user ?? ''),
+    // Reverse Back audit snapshot (NULL until the return is reversed).
+    reversedAt: row.reversed_at ?? row.reversedAt ?? null,
+    reversalReason: row.reversal_reason ?? row.reversalReason ?? null,
+    reversalLabel: (row.reversed_at ?? row.reversedAt) ? 'Reversed' : '',
   }
 }
 
-/** Backend DeliveryNoteOut → UI camelCase note shape (multi-invoice, spec §2.1.9). */
-function adaptDeliveryNoteOut(row: Record<string, unknown>): Record<string, unknown> {
-  const links = Array.isArray(row.sales) ? row.sales as Record<string, unknown>[] : []
-  const items = Array.isArray(row.items) ? row.items as Record<string, unknown>[] : []
-  const invoiceNos = links.map(link => String(link.invoice_no ?? link.invoiceNo ?? '')).filter(Boolean)
+/** Backend PaymentLedgerRow → UI camelCase Finance → Payments ledger row. */
+function adaptPaymentLedgerRow(row: Record<string, unknown>): Record<string, unknown> {
+  const tenderedAmount = row.tendered_amount ?? row.tenderedAmount
+  const tenderedCurrency = row.tendered_currency ?? row.tenderedCurrency
+  const documentCurrency = row.document_currency ?? row.documentCurrency ?? row.currency
+  const amount = q2(row.amount)
   return {
-    ...row,
     id: asRecordId(row.id),
-    deliveryNo: row.deliveryNo ?? row.delivery_no ?? '',
-    customerId: asRecordId(row.customerId ?? row.customer_id) || null,
-    customer: row.customer ?? row.customer_name ?? '',
-    // Linked invoices: [{ saleId, invoiceNo, saleDate }] + joined display keys.
-    sales: links.map(link => ({
-      saleId: asRecordId(link.saleId ?? link.sale_id),
-      invoiceNo: String(link.invoice_no ?? link.invoiceNo ?? ''),
-      saleDate: link.saleDate ?? link.sale_date ?? null,
-    })),
-    invoiceNos,
-    invoiceNo: invoiceNos.join(', '),
-    // Delivery list Invoice Date = earliest linked invoice sale date.
-    invoiceDate: links
-      .map(link => link.saleDate ?? link.sale_date)
-      .filter(Boolean)
-      .map(value => String(value))
-      .sort()[0] ?? null,
-    saleId: invoiceNos.length === 1 ? String(links[0]?.sale_id ?? links[0]?.saleId ?? '') : '',
-    deliveryPhone: row.deliveryPhone ?? row.delivery_phone ?? '',
-    deliveryLocation: row.deliveryLocation ?? row.delivery_location ?? '',
-    deliveryDate: row.deliveryDate ?? row.delivery_date ?? null,
-    deliveryFee: row.deliveryFee ?? row.delivery_fee ?? null,
-    deliveredAt: row.deliveredAt ?? row.delivered_at ?? null,
-    // Collapse the backend lifecycle into the simplified Processing/Completed;
-    // keep the raw backend enum so editability (PENDING only) stays accurate.
-    status: normalizeDeliveryStatusInput(row.status),
-    statusRaw: String(row.status ?? ''),
+    paymentNo: String(row.payment_no ?? row.paymentNo ?? ''),
+    date: row.payment_date ?? row.paymentDate ?? null,
+    createdAt: row.payment_date ?? row.paymentDate ?? null,
+    paymentType: String(row.payment_type ?? row.paymentType ?? ''),
+    paymentMethod: String(row.payment_method ?? row.paymentMethod ?? ''),
+    amount,
+    currency: documentCurrency ?? null,
+    exchangeRate: row.exchange_rate ?? row.exchangeRate ?? null,
+    // Cross-currency tender snapshot (docs/05): the money that actually moved.
+    tenderedCurrency: tenderedCurrency ?? documentCurrency ?? null,
+    tenderedAmount: tenderedAmount == null ? null : q2(tenderedAmount),
+    // "40 000.00 KHR" once the tender differs from the document currency.
+    tenderedLabel:
+      tenderedAmount != null && tenderedCurrency && tenderedCurrency !== documentCurrency
+        ? `${q2(tenderedAmount)} ${tenderedCurrency}`
+        : null,
+    reversalOfId: asRecordId(row.reversal_of_id ?? row.reversalOfId) || null,
+    reversedAt: row.reversed_at ?? row.reversedAt ?? null,
+    reversalReason: row.reversal_reason ?? row.reversalReason ?? null,
+    reversalLabel: (row.reversed_at ?? row.reversedAt)
+      ? `${row.reversal_reason ?? row.reversalReason ?? ''}`.trim() || 'reversed'
+      : null,
+    referenceNo: row.reference_no ?? row.referenceNo ?? null,
+    customer: String(row.customer_name ?? row.customer ?? ''),
+    supplier: String(row.supplier_name ?? row.supplier ?? ''),
+    invoiceNo: String(row.sale_invoice_no ?? row.saleInvoiceNo ?? ''),
     note: row.note ?? null,
-    cancelReason: row.cancelReason ?? row.cancel_reason ?? null,
-    createdBy: asRecordId(row.createdBy ?? row.created_by),
-    createdAt: row.created_at ?? row.createdAt ?? null,
-    itemCount: row.itemCount ?? items.length,
-    items: items.map(line => ({
-      id: asRecordId(line.id),
-      saleId: asRecordId(line.saleId ?? line.sale_id),
-      saleItemId: asRecordId(line.saleItemId ?? line.sale_item_id),
-      productId: asRecordId(line.productId ?? line.product_id),
-      product: String(line.product ?? line.product_name ?? ''),
-      qtyOrdered: q4(line.qtyOrdered ?? line.qty_ordered),
-      qtyToDeliver: q4(line.qtyToDeliver ?? line.qty_to_deliver),
-      qtyDelivered: q4(line.qtyDelivered ?? line.qty_delivered),
-    })),
+    user: String(row.user_name ?? row.user ?? ''),
   }
 }
 
@@ -525,11 +623,17 @@ function normalizeStatusValue(output: Record<string, unknown>): Record<string, u
 }
 
 function adaptEntityIn(collection: ApiCollection, input: Record<string, unknown>): Record<string, unknown> {
+  if (collection === 'accountingPeriods') return {
+    period_name: String(input.periodName ?? input.period_name ?? '').trim(),
+    start_date: String(input.startDate ?? input.start_date ?? '').slice(0, 10),
+    end_date: String(input.endDate ?? input.end_date ?? '').slice(0, 10),
+  }
   let output: Record<string, unknown>
   if (collection === 'roles') output = adaptRoleIn(input)
   else if (collection === 'users') output = adaptUserIn(input)
   else if (collection === 'customers' || collection === 'suppliers') output = adaptPartyLocationIn(input)
   else if (collection === 'products') output = adaptProductIn(input)
+  else if (collection === 'uoms') output = adaptUomIn(input)
   else output = stripUiOnlyFields(input)
   return normalizeStatusValue(output)
 }
@@ -548,7 +652,7 @@ function q2(value: unknown): number {
  *  `paymentMethodLabel`. */
 const SALES_PAYMENT_LABELS: Record<string, string> = {
   CASH: 'Cash',
-  BANK_QR: 'Bank/QR',
+  BANK_QR: 'Bank',
   CUSTOMER_DEBT: 'Credit',
   UNPAID: 'Unpaid',
 }
@@ -589,12 +693,12 @@ function adaptSalesReportLine(row: Record<string, unknown>): Record<string, unkn
     debtAmount: q2(row.debt_amount ?? row.debtAmount),
     paymentMethod: String(row.payment_method ?? row.paymentMethod ?? ''),
     cashier: String(row.cashier_name ?? row.cashier ?? ''),
-    // Saved sale header (repeated per line): authoritative checkout values so
-    // the report never recomputes from current prices.
+    // Original totals/current settlement repeated per line by the server.
+    // The report never recomputes original totals from current prices.
     saleSubtotal: q2(row.subtotal ?? row.saleSubtotal),
     deliveryPrice: q2(row.delivery_price ?? row.deliveryPrice),
     grandTotal: q2(row.grand_total ?? row.grandTotal),
-    paidAmount: q2(row.paid_amount ?? row.paidAmount),
+    paidAmount: row.paid_amount == null && row.paidAmount == null ? null : q2(row.paid_amount ?? row.paidAmount),
     paymentStatus: row.payment_status ?? row.paymentStatus ?? null,
     note: row.note ?? null,
     dueDate: row.due_date ?? row.dueDate ?? null,
@@ -676,7 +780,7 @@ function groupSalesReportRows(rows: Record<string, unknown>[]): AppRecord[] {
     doc.subtotal = Number(line.saleSubtotal) || 0
     doc.deliveryPrice = Number(line.deliveryPrice) || 0
     doc.total = Number(line.grandTotal) || 0
-    doc.paidAmount = Number(line.paidAmount) || 0
+    doc.paidAmount = line.paidAmount == null ? null : Number(line.paidAmount)
     doc.debtAmount = Number(line.debtAmount) || 0
     if (line.currency) doc.currency = line.currency
     if (line.exchangeRate) doc.exchangeRate = Number(line.exchangeRate)
@@ -693,7 +797,7 @@ function groupSalesReportRows(rows: Record<string, unknown>[]): AppRecord[] {
     doc.total = q2(grandTotal)
     doc.remaining = q2(remaining)
     doc.remainingAmount = q2(remaining)
-    doc.paidAmount = q2(Number(doc.paidAmount) || (grandTotal - remaining))
+    doc.paidAmount = q2(doc.paidAmount == null ? (grandTotal - remaining) : Number(doc.paidAmount))
     const allReturned = (doc.items as Record<string, unknown>[]).length > 0
       && (doc.items as Record<string, unknown>[]).every(line => q4(line.returnableQuantity) <= 0)
     const statusFromPayment = salesStatusFromPayment(doc.paymentStatus)
@@ -739,6 +843,13 @@ function adaptPurchaseReportLine(row: Record<string, unknown>): Record<string, u
     tax: q2(row.tax_amount ?? row.taxAmount),
     // Tender recorded for the stock-in (Purchase Report Payment Method).
     paymentMethod: String(row.payment_method ?? row.paymentMethod ?? ''),
+    // Draft lifecycle status (docs/04): DRAFT / CONFIRMED / CANCELLED. The
+    // line `status` field is the PAYMENT status, not the document lifecycle.
+    documentStatus: String(row.document_status ?? row.documentStatus ?? ''),
+    cancelReason: row.cancel_reason ?? row.cancelReason ?? null,
+    // Draft intent (docs/04 §draft UI): planned payment, never posted.
+    draftPaidAmount: row.draft_paid_amount == null ? null : q2(row.draft_paid_amount),
+    draftPaymentMethod: row.draft_payment_method ?? row.draftPaymentMethod ?? null,
   }
 }
 
@@ -771,6 +882,9 @@ function groupPurchaseReportRows(rows: Record<string, unknown>[]): AppRecord[] {
         remaining: 0,
         areaM2: 0,
         status: 'Completed',
+        documentStatus: line.documentStatus,
+        cancelReason: line.cancelReason,
+        draftPaidAmount: line.draftPaidAmount,
         note: line.note,
         tax: line.tax,
         paymentMethod: line.paymentMethod,
@@ -800,10 +914,26 @@ function groupPurchaseReportRows(rows: Record<string, unknown>[]): AppRecord[] {
     if (!doc.paymentMethod && line.paymentMethod) doc.paymentMethod = line.paymentMethod
   }
   return [...byTx.values()].map((doc) => {
-    doc.paidAmount = q2(Number(doc.total) - Number(doc.remaining))
-    doc.status = Number(doc.remaining) > 0 ? 'Partial' : 'Completed'
+    const documentStatus = String(doc.documentStatus || '').toUpperCase()
+    // Draft lifecycle wins over the derived payment status: a DRAFT/CANCELLED
+    // purchase has no stock, no payment and no AP — never "paid" on paper.
+    if (documentStatus === 'DRAFT' || documentStatus === 'CANCELLED') {
+      doc.paidAmount = 0
+      doc.remaining = 0
+      doc.status = documentStatus
+      // Planned payment stays visible but clearly labelled — never a posted
+      // amount (docs/04 §draft UI).
+      const planned = Number(doc.draftPaidAmount ?? 0)
+      doc.paymentMethodLabel = planned > 0
+        ? `Planned: ${salesPaymentLabel(doc.paymentMethod)} ${planned.toFixed(2)}`
+        : '—'
+    }
+    else {
+      doc.paidAmount = q2(Number(doc.total) - Number(doc.remaining))
+      doc.status = Number(doc.remaining) > 0 ? 'Partial' : 'Completed'
+      doc.paymentMethodLabel = salesPaymentLabel(doc.paymentMethod)
+    }
     doc.areaM2 = Number(doc.areaM2) > 0 ? q4(doc.areaM2) : null
-    doc.paymentMethodLabel = salesPaymentLabel(doc.paymentMethod)
     return doc as AppRecord
   })
 }
@@ -811,6 +941,7 @@ function groupPurchaseReportRows(rows: Record<string, unknown>[]): AppRecord[] {
 function statusEndpoint(collection: ApiCollection, id: string): string | null {
   if (collection === 'products') return ApiEndpoints.PRODUCT(id)
   if (collection === 'categories') return ApiEndpoints.CATEGORY(id)
+  if (collection === 'uoms') return ApiEndpoints.UOM(id)
   return null
 }
 
@@ -819,6 +950,7 @@ const LIST_QUERY_PARAM_MAP: Record<string, string> = {
   customerId: 'customer_id',
   supplierId: 'supplier_id',
   productId: 'product_id',
+  transactionId: 'transaction_id',
   paymentMethod: 'payment_method',
   userId: 'user_id',
 }
@@ -849,6 +981,17 @@ export function createHttpEntityRepository(): EntityRepository {
     })
     const items = unwrap<Record<string, unknown>[]>(response)
     const raw = (Array.isArray(items) ? items : []) as Record<string, unknown>[]
+    if (key === 'stockIns' && query.transactionId) {
+      // A document editor must receive every line, even beyond one API page.
+      let page = Number(params.page || 1)
+      const total = Number(metaOf(response)?.total || 0)
+      while (raw.length < total) {
+        const next = await api.get<unknown>(endpoint, { query: { ...params, page: ++page } })
+        const lines = unwrap<Record<string, unknown>[]>(next)
+        if (!Array.isArray(lines) || !lines.length) break
+        raw.push(...lines)
+      }
+    }
     // Report endpoints return line-level rows; the group functions adapt each
     // row exactly ONCE. Pre-mapping here would re-adapt camelCase keys and
     // zero out the money/payment/date fields (sales + purchase reports).
@@ -912,13 +1055,24 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
    *  Payment labels map to canonical tender methods: Cash→CASH, Card /
    *  Mobile Payment / Bank Transfer→BANK_QR, Credit→CUSTOMER_DEBT. */
   function saleItemsBody(items: PosCompleteSaleInput['items']): Record<string, unknown>[] {
-    return (items || []).map(item => ({
-      product_id: item.productId,
-      quantity: item.quantity,
-      ...(item.height != null ? { height: item.height } : {}),
-      ...(item.width != null ? { width: item.width } : {}),
-      ...(item.unitPrice != null ? { unit_price: item.unitPrice } : {}),
-    }))
+    return (items || []).map((item) => {
+      // Manual SERVICE line: no product, just the description + amount.
+      if (item.productId == null) {
+        return {
+          description: item.description,
+          quantity: item.quantity,
+          ...(item.unitPrice != null ? { unit_price: item.unitPrice } : {}),
+        }
+      }
+      return {
+        product_id: item.productId,
+        quantity: item.quantity,
+        ...(item.uomCode ? { uom_code: item.uomCode, ...(item.uomFactor != null ? { uom_factor: item.uomFactor } : {}) } : {}),
+        ...(item.height != null ? { height: item.height } : {}),
+        ...(item.width != null ? { width: item.width } : {}),
+        ...(item.unitPrice != null ? { unit_price: item.unitPrice } : {}),
+      }
+    })
   }
 
   function saleBody(input: PosCompleteSaleInput): Record<string, unknown> {
@@ -929,10 +1083,10 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
       amount_received: input.paidAmount,
       note: input.note ?? null,
       included_debt_ids: input.includedDebtIds ?? [],
-      delivery_price: input.deliveryPrice ?? 0,
       deposit: input.deposit ?? 0,
       currency: input.currency ?? 'USD',
       exchange_rate: input.exchangeRate ?? 1,
+      ...(input.idempotencyKey ? { idempotency_key: input.idempotencyKey } : {}),
     }
   }
 
@@ -947,13 +1101,12 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
   async function updateSale(input: PosCompleteSaleInput & { saleId: string }): Promise<AppRecord> {
     const { saleId, ...rest } = input
     // SaleUpdateRequest only accepts the re-applied order fields; customer,
-    // tender and payments stay untouched on edit. Never send keys the schema
-    // silently ignores.
+    // payments stay untouched on edit. Never send keys the schema silently
+    // ignores.
     return unwrap<Record<string, unknown>>(await api.patch<unknown>(
       ApiEndpoints.SALE_DETAIL(saleId),
       {
         items: saleItemsBody(rest.items),
-        delivery_price: rest.deliveryPrice ?? 0,
         note: rest.note ?? null,
         currency: rest.currency ?? 'USD',
         exchange_rate: rest.exchangeRate ?? 1,
@@ -977,7 +1130,10 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
       currency: input.currency ?? 'USD',
       exchange_rate: input.exchangeRate ?? 1,
       note: input.note ?? null,
+      ...(input.idempotencyKey ? { idempotency_key: input.idempotencyKey } : {}),
       ...(input.transactionDate ? { transaction_date: input.transactionDate } : {}),
+      ...(input.paymentCurrency ? { payment_currency: input.paymentCurrency } : {}),
+      ...(input.tenderedAmount != null ? { tendered_amount: Number(input.tenderedAmount) } : {}),
       items: input.lines.map(line => ({
         product_id: line.productId,
         quantity: Number(line.quantity || 0),
@@ -1006,6 +1162,95 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
           ...(Number(line.width) > 0 ? { width: Number(line.width) } : {}),
         })),
       },
+    )) as AppRecord
+  }
+
+  function purchaseDraftBody(input: {
+    lines: PurchaseLineInput[]
+    supplierId?: string | null
+    paidAmount?: number
+    paymentMethod?: string
+    taxAmount?: number
+    currency?: 'USD' | 'KHR'
+    exchangeRate?: number
+    transactionDate?: string | null
+    note?: string | null
+  }) {
+    return {
+      ...(input.supplierId ? { supplier_id: input.supplierId } : {}),
+      paid_amount: Math.max(0, Number(input.paidAmount ?? 0)),
+      payment_method: canonicalPaymentMethod(input.paymentMethod ?? 'Cash') === 'CUSTOMER_DEBT'
+        ? 'CASH'
+        : canonicalPaymentMethod(input.paymentMethod ?? 'Cash'),
+      tax_amount: Math.max(0, Number(input.taxAmount ?? 0)),
+      currency: input.currency ?? 'USD',
+      exchange_rate: input.exchangeRate ?? 1,
+      note: input.note ?? null,
+      ...(input.transactionDate ? { transaction_date: input.transactionDate } : {}),
+      items: input.lines.map(line => ({
+        product_id: line.productId,
+        quantity: Number(line.quantity || 0),
+        ...(line.unitCost != null ? { unit_cost: Number(line.unitCost) } : {}),
+        ...(Number(line.height) > 0 ? { height: Number(line.height) } : {}),
+        ...(Number(line.width) > 0 ? { width: Number(line.width) } : {}),
+      })),
+    }
+  }
+
+  async function createPurchaseDraft(input: Parameters<PosCommandRepository['createPurchaseDraft']>[0]): Promise<AppRecord> {
+    const body = purchaseDraftBody(input)
+    return unwrap<Record<string, unknown>>(await api.post<unknown>(ApiEndpoints.STOCK_IN_DRAFTS, {
+      ...body,
+      ...(input.idempotencyKey ? { idempotency_key: input.idempotencyKey } : {}),
+    })) as AppRecord
+  }
+
+  async function updatePurchaseDraft(input: Parameters<PosCommandRepository['updatePurchaseDraft']>[0]): Promise<AppRecord> {
+    return unwrap<Record<string, unknown>>(await api.patch<unknown>(
+      ApiEndpoints.STOCK_IN_DRAFT(input.draftId),
+      purchaseDraftBody(input),
+    )) as AppRecord
+  }
+
+  async function confirmPurchaseDraft(input: Parameters<PosCommandRepository['confirmPurchaseDraft']>[0]): Promise<AppRecord> {
+    return unwrap<Record<string, unknown>>(await api.post<unknown>(
+      ApiEndpoints.STOCK_IN_CONFIRM(input.draftId),
+      {
+        ...(input.paidAmount != null ? { paid_amount: Math.max(0, Number(input.paidAmount)) } : {}),
+        ...(input.paymentMethod
+          ? { payment_method: canonicalPaymentMethod(input.paymentMethod) }
+          : {}),
+        ...(input.currency ? { currency: input.currency } : {}),
+        ...(input.exchangeRate != null ? { exchange_rate: Number(input.exchangeRate) } : {}),
+      },
+    )) as AppRecord
+  }
+
+  async function cancelPurchaseDraft(input: Parameters<PosCommandRepository['cancelPurchaseDraft']>[0]): Promise<AppRecord> {
+    return unwrap<Record<string, unknown>>(await api.post<unknown>(
+      ApiEndpoints.STOCK_IN_CANCEL(input.draftId),
+      { reason: input.reason },
+    )) as AppRecord
+  }
+
+  async function reversePayment(input: Parameters<PosCommandRepository['reversePayment']>[0]): Promise<AppRecord> {
+    return unwrap<Record<string, unknown>>(await api.post<unknown>(
+      ApiEndpoints.PAYMENT_REVERSE(input.paymentId),
+      { reason: input.reason },
+    )) as AppRecord
+  }
+
+  async function reverseSaleReturn(input: Parameters<PosCommandRepository['reverseSaleReturn']>[0]): Promise<AppRecord> {
+    return unwrap<Record<string, unknown>>(await api.post<unknown>(
+      ApiEndpoints.SALE_RETURN_REVERSE(input.returnId),
+      { reason: input.reason },
+    )) as AppRecord
+  }
+
+  async function reversePurchaseReturn(input: Parameters<PosCommandRepository['reversePurchaseReturn']>[0]): Promise<AppRecord> {
+    return unwrap<Record<string, unknown>>(await api.post<unknown>(
+      ApiEndpoints.PURCHASE_RETURN_REVERSE(input.returnId),
+      { reason: input.reason },
     )) as AppRecord
   }
 
@@ -1071,6 +1316,9 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
       amount: input.amount,
       payment_method: canonicalPaymentMethod(input.paymentMethod),
       reference_no: input.reference ?? null,
+      ...(input.paymentCurrency ? { payment_currency: input.paymentCurrency } : {}),
+      ...(input.exchangeRate != null ? { exchange_rate: Number(input.exchangeRate) } : {}),
+      ...(input.tenderedAmount != null ? { tendered_amount: Number(input.tenderedAmount) } : {}),
     })) as AppRecord
   }
 
@@ -1083,6 +1331,9 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
       amount: input.amount,
       payment_method: canonicalPaymentMethod(input.paymentMethod),
       reference_no: input.reference ?? null,
+      ...(input.paymentCurrency ? { payment_currency: input.paymentCurrency } : {}),
+      ...(input.exchangeRate != null ? { exchange_rate: Number(input.exchangeRate) } : {}),
+      ...(input.tenderedAmount != null ? { tendered_amount: Number(input.tenderedAmount) } : {}),
     })) as AppRecord
   }
 
@@ -1130,7 +1381,7 @@ export function createHttpPosCommandRepository(): PosCommandRepository {
     )) as AppRecord
   }
 
-  return { completeSale, updateSale, createPurchase, updatePurchase, createStockOperation, payCustomerDebt, paySupplierDebt, getSaleReceipt, getSale, returnSale, returnPurchase }
+  return { completeSale, updateSale, createPurchase, updatePurchase, createPurchaseDraft, updatePurchaseDraft, confirmPurchaseDraft, cancelPurchaseDraft, reverseSaleReturn, reversePurchaseReturn, reversePayment, createStockOperation, payCustomerDebt, paySupplierDebt, getSaleReceipt, getSale, returnSale, returnPurchase }
 }
 
 /** Backend product-history row → UI camelCase (kind derived from type). */
@@ -1177,11 +1428,16 @@ function adaptSaleDetailOut(data: Record<string, unknown>, fallbackSaleId: strin
       const unitPrice = Number(item.unit_price ?? item.unitPrice ?? item.price ?? 0)
       return {
         id: String(item.id ?? item.sale_item_id ?? ''),
-        productId: String(item.product_id ?? item.productId ?? ''),
+        // NULL marks a manual SERVICE line (description kept in `name`).
+        productId: item.product_id != null ? String(item.product_id) : null,
         name: String(item.product_name ?? item.name ?? ''),
         height: Number(item.height ?? 0) || undefined,
         width: Number(item.width ?? 0) || undefined,
         areaM2: Number(item.area_m2 ?? item.areaM2 ?? 0) || undefined,
+        uomCode: item.uom_code ?? item.uomCode ? String(item.uom_code ?? item.uomCode) : undefined,
+        uomFactor: item.uom_factor != null || item.uomFactor != null
+          ? Number(item.uom_factor ?? item.uomFactor)
+          : undefined,
         quantity,
         returnedQuantity: Number(item.returned_quantity ?? item.returnedQuantity ?? 0),
         unitPrice,
@@ -1209,15 +1465,28 @@ function adaptSaleReceiptOut(data: Record<string, unknown>, fallbackSaleId: stri
       height: Number(item.height ?? 0) || undefined,
       width: Number(item.width ?? 0) || undefined,
       areaM2: Number(item.area_m2 ?? item.areaM2 ?? 0) || undefined,
+      uomCode: item.uom_code ?? item.uomCode ? String(item.uom_code ?? item.uomCode) : undefined,
+      uomFactor: item.uom_factor != null || item.uomFactor != null
+        ? Number(item.uom_factor ?? item.uomFactor)
+        : undefined,
       unitPrice: Number(item.unit_price ?? item.price ?? 0),
       total: Number(item.total ?? item.line_total ?? 0),
     })),
     subtotal: Number(data.subtotal ?? 0),
     deliveryPrice: Number(data.delivery_price ?? data.deliveryPrice ?? 0),
-    deposit: Number(data.deposit ?? 0),
+    // Backend returns `paid` for the checkout deposit; `deposit` is the legacy
+    // alias. Never leave a paid invoice printing a 0.00 deposit.
+    deposit: Number(data.deposit ?? data.paid ?? data.paid_amount ?? 0),
     total: Number(data.grand_total ?? data.total ?? 0),
     paidAmount: Number(data.paid_amount ?? data.paid ?? data.paidAmount ?? 0),
     remaining: Number(data.debt_remaining ?? data.remaining ?? data.remaining_amount ?? 0),
+    // Historical reprint: the sale's OWN currency/rate snapshot, never the
+    // shop's live rate (docs/03 §A4 invoice).
+    currency: String(data.currency ?? 'USD') === 'KHR' ? 'KHR' : 'USD',
+    exchangeRate: Number(data.exchange_rate ?? data.exchangeRate ?? 0) || undefined,
+    customerPhone: String(data.customer_phone ?? data.customerPhone ?? '') || undefined,
+    customerAddress: String(data.customer_address ?? data.customerAddress ?? '') || undefined,
+    notes: String(data.footer ?? data.notes ?? '') || undefined,
   }
 }
 
@@ -1250,6 +1519,7 @@ export function createHttpStockQueryRepository(): StockQueryRepository {
         query: {
           // Backend expects snake_case movement kinds.
           type: kind,
+          hide_returns: kind === 'stock_in' || kind === 'stock_out',
           q: query.q,
           start_date: query.startDate,
           end_date: query.endDate,
@@ -1343,10 +1613,11 @@ export function createHttpFinanceRepository(): FinanceRepository {
         customerDebt: num(summary.customer_debt),
         supplierDebt: num(summary.supplier_debt),
         damageLoss: num(summary.damage_loss),
-        pendingDeliveryNotes: num(summary.pending_delivery_notes_count),
         salesByDay: chart.map(row => ({ date: day(row.date), count: num(row.sales_count) })),
         incomeByDay: chart.map(row => ({ date: day(row.date), amount: num(row.income) })),
         expenseByDay: chart.map(row => ({ date: day(row.date), amount: num(row.expense) })),
+        debtByDay: chart.map(row => ({ date: day(row.date), amount: num(row.debt) })),
+        supplierDebtByDay: chart.map(row => ({ date: day(row.date), amount: num(row.supplier_debt) })),
         startDate: data.period_start ? day(data.period_start) : startDate ?? null,
         endDate: data.period_end ? day(data.period_end) : endDate ?? null,
       }
@@ -1381,15 +1652,24 @@ export function createHttpFinanceRepository(): FinanceRepository {
       }
     },
     async entries(startDate?: string, endDate?: string): Promise<FinanceEntry[]> {
-      const data = unwrap<unknown[]>(await api.get<unknown>(ApiEndpoints.FINANCE_ENTRIES, {
-        // The Finance page derives its Income/Expense/Net cards from these
-        // rows, so load the whole period (backend caps at max_page_size=500)
-        // instead of the default first page of 20.
-        query: { startDate, endDate, limit: 500 },
-        requestKey: 'finance-entries',
-        cancelPrevious: true,
-      }))
-      return (Array.isArray(data) ? data : []).map(row => normalizeFinanceEntry(row as Record<string, unknown>))
+      // The Finance page derives its cards from these rows. Walk every page
+      // rather than silently showing totals from only the first 500 entries.
+      const rows: FinanceEntry[] = []
+      for (let page = 1; ; page += 1) {
+        const response = await api.get<unknown>(ApiEndpoints.FINANCE_ENTRIES, {
+          query: { startDate, endDate, page, limit: 500 },
+          requestKey: 'finance-entries',
+          cancelPrevious: true,
+        })
+        const data = unwrap<Record<string, unknown>[]>(response)
+        const batch = Array.isArray(data) ? data : []
+        const total = metaOf(response)?.total
+        if ((total != null && total > 100000) || rows.length + batch.length > 100000) {
+          throw new Error('Too many finance entries. Select a shorter date range.')
+        }
+        rows.push(...batch.map(normalizeFinanceEntry))
+        if (!batch.length || (total != null && rows.length >= total) || (total == null && batch.length < 500)) return rows
+      }
     },
     async createExpense(input: Parameters<FinanceRepository['createExpense']>[0]): Promise<FinanceEntry> {
       const data = unwrap<Record<string, unknown>>(await api.post<unknown>(
@@ -1406,6 +1686,20 @@ export function createHttpFinanceRepository(): FinanceRepository {
         },
       ))
       return normalizeFinanceEntry(data)
+    },
+    async closeAccountingPeriod(periodId: string): Promise<AppRecord> {
+      const data = unwrap<Record<string, unknown>>(await api.post<unknown>(
+        `${ApiEndpoints.ACCOUNTING_PERIODS}/${periodId}/close`,
+        {},
+      ))
+      return { ...data, id: String(data.id ?? periodId) }
+    },
+    async reopenAccountingPeriod(periodId: string, reason: string): Promise<AppRecord> {
+      const data = unwrap<Record<string, unknown>>(await api.post<unknown>(
+        `${ApiEndpoints.ACCOUNTING_PERIODS}/${periodId}/reopen`,
+        { reason },
+      ))
+      return { ...data, id: String(data.id ?? periodId) }
     },
   }
 }

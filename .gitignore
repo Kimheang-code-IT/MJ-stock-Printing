@@ -25,6 +25,8 @@
 **/.pnpm-store/
 
 # Playwright e2e artifacts
+**/.playwright-cli/
+**/output/
 **/test-results/
 **/playwright-report/
 **/blob-report/
@@ -48,4 +50,8 @@ Thumbs.db
 
 # Docker / data volumes (never commit)
 data/
+backups/
 *.sql.gz
+
+# One-off local repair helpers
+frontend/tmp_fix*.py

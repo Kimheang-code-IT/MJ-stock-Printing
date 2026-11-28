@@ -10,7 +10,6 @@ Create Date: 2026-09-22
 
 import sqlalchemy as sa
 from alembic import op
-from sqlalchemy.dialects import postgresql
 
 revision = "0012_auth_profile_extras"
 down_revision = "0011_sale_prices_pos"

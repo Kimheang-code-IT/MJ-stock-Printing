@@ -4,18 +4,25 @@ import PosCheckoutPanel from '~/components/pos/PosCheckoutPanel.vue'
 import PosProductBrowser from '~/components/pos/PosProductBrowser.vue'
 import { useAppHeader } from '~/composables/layout/useAppHeader'
 import { useCurrencyRateDialog } from '~/composables/common/useCurrencyRateDialog'
+import { useInvoiceExchangeRate } from '~/composables/common/useInvoiceExchangeRate'
 import { usePosChrome } from '~/composables/layout/usePosChrome'
 import { usePageSeo } from '~/composables/usePageSeo'
-import { useDeliveryCommands, usePosCommands, useSettingsRepositories } from '~/repositories/index'
+import { usePosCommands, useSettingsRepositories } from '~/repositories/index'
 import type { PosCartLine } from '~/utils/pos/cart'
 import {
   cartSubtotal,
+  createServiceLine,
   lineAreaM2,
+  lineBaseQuantity,
+  lineMaxQuantity,
   productImageUrl,
+  productUomOptions,
   roundMoney,
+  uomDisplayQuantity,
+  uomDisplayUnitPrice,
+  withAdditionalCharge,
 } from '~/utils/pos/cart'
 import {
-  checkoutDeliveryFee,
   checkoutDepositTotal,
   checkoutDue,
   checkoutOutstanding,
@@ -23,10 +30,9 @@ import {
   checkoutSaleNet,
   type CheckoutDebtRow,
 } from '~/utils/pos/checkout'
-import { printSaleInvoice, type SaleInvoicePrintInput } from '~/utils/print/invoice'
+import { printSaleInvoice, saleReceiptPrintInput, type SaleInvoicePrintInput } from '~/utils/print/invoice'
 import { apiErrorMessage, isApiErrorHandled } from '~/utils/api/errors'
 import { saleEditCartLines, saleReturnCartLines } from '~/utils/pos/return'
-import type { PrintPaperSize } from '~/utils/print/html'
 
 definePageMeta({ titleKey: 'app.nav.pos', permission: 'pos.access' })
 
@@ -44,19 +50,25 @@ const { t, locale } = useI18n()
 const { clear } = useAppHeader()
 const { hidePosAppHeader, leavePos } = usePosChrome()
 const posCommands = usePosCommands()
-const deliveryCommands = useDeliveryCommands()
 const { appInfo } = useSettingsRepositories()
 const toast = useToast()
+const invoiceExchangeRate = useInvoiceExchangeRate()
 
 const shopName = ref('MJ Printing')
 /** Letterhead details from System Settings → App Info (used on printed invoices). */
 const shopAddress = ref('')
+const shopDescription = ref('')
 const shopPhone = ref('')
 const shopLogoUrl = ref('/logo.png')
 const step = ref<PosStep>('cart')
 const search = ref('')
 const categoryId = ref('')
 const cart = ref<PosCartLine[]>([])
+const additionalCharge = computed(() => cart.value.find(line => line.isAdditionalCharge)?.unitPrice || 0)
+function updateAdditionalCharge(value: number | undefined) {
+  if (viewMode.value || returnMode.value || editMode.value) return
+  cart.value = withAdditionalCharge(cart.value, value, t('app.pos.additionalChargeLine'))
+}
 const customerId = ref<string | undefined>(undefined)
 const customerName = ref('')
 /** Read-only customer snapshot (phone/location live on the customer record;
@@ -66,23 +78,15 @@ const customerLocation = ref('')
 const paymentMethod = ref<string>('Cash')
 const paidInput = ref<number | undefined>()
 const includedDebtIds = ref<string[]>([])
-const deliveryPrice = ref(0)
-/** Delivery destination captured in the checkout delivery-info dialog;
- *  prefills the post-sale Create Delivery Note (spec §2.1.9). */
-const deliveryPhone = ref('')
-const deliveryLocation = ref('')
-const needsDelivery = ref(false)
 const depositInput = ref(0)
 const completing = ref(false)
-/** Invoice paper size chosen on the payment keypad (A4 / A5). */
-const printPaperSize = ref<PrintPaperSize>('A4')
 // ONE document currency for the whole sale (cart → checkout → invoice):
 // cart line unitPrice is stored in the sale currency; switching the global
 // cart currency converts the stored prices exactly once at the entered rate.
 const saleCurrency = ref<'USD' | 'KHR'>('USD')
 const exchangeRateInput = ref<number | undefined>()
 const saleRate = computed(() =>
-  saleCurrency.value === 'KHR' ? Math.max(0, Number(exchangeRateInput.value || 0)) : 1)
+  Math.max(0, Number(exchangeRateInput.value || (saleCurrency.value === 'USD' ? 1 : 0))))
 /** Convert every stored cart price between currencies — once per switch, so
  *  toggling repeatedly never double-converts an amount. */
 function convertCartLines(from: 'USD' | 'KHR', to: 'USD' | 'KHR', rate: number) {
@@ -114,13 +118,14 @@ function onSaleCurrencyRequested(value: 'USD' | 'KHR') {
   if (returnMode.value) return
   if (value === saleCurrency.value) return
   const from = saleCurrency.value
-  if (value === 'KHR' && saleRate.value <= 0) {
+  if (value === 'KHR' && saleRate.value <= 1) {
     // No rate yet — the shared dialog collects it; convert on confirm.
     onSaleCurrencyChange('KHR')
     return
   }
   const rate = saleRate.value
   onSaleCurrencyChange(value)
+  exchangeRateInput.value = rate > 1 ? rate : undefined
   convertCartLines(from, value, rate)
 }
 
@@ -161,7 +166,7 @@ const viewInvoiceNo = ref('')
 /** Canonical backend tender method → the POS checkout label. */
 const SALE_METHOD_TO_UI: Record<string, string> = {
   CASH: 'Cash',
-  BANK_QR: 'Card',
+  BANK_QR: 'Bank',
   CUSTOMER_DEBT: 'Credit',
 }
 
@@ -184,6 +189,7 @@ onMounted(async () => {
     const name = String(info.businessName || info.applicationName || '').trim()
     if (name) shopName.value = name
     shopAddress.value = String(info.address || '').trim()
+    shopDescription.value = String(info.description || '').trim()
     shopPhone.value = String(info.supportPhone || '').trim()
     shopLogoUrl.value = String(info.branding?.mainLogoUrl || '').trim() || '/logo.png'
   }
@@ -200,7 +206,15 @@ onMounted(async () => {
     await loadViewSale(viewId)
     return
   }
+  // Canonical deep-link (docs/03): /pos?invoice=<id>&mode=edit — same as
+  // the ?editSaleId= shorthand used by Sales Report actions.
+  const canonicalEditId = String(route.query.invoice || '')
+  const canonicalEditMode = String(route.query.mode || '') === 'edit'
   const editId = String(route.query.editSaleId || '')
+  if (canonicalEditId && canonicalEditMode) {
+    await loadEditSale(canonicalEditId)
+    return
+  }
   if (editId) await loadEditSale(editId)
 })
 
@@ -234,7 +248,8 @@ const products = computed(() => {
  *  address) for faster selection. */
 const customerOptions = computed(() =>
   store.list('customers')
-    .filter(row => String(row.status) === 'Active')
+    // Current CustomerOut has no status field; retain older inactive filtering.
+    .filter(row => String(row.status || 'Active').toUpperCase() === 'ACTIVE')
     .map(row => ({
       label: String(row.name || ''),
       value: String(row.id),
@@ -295,12 +310,10 @@ const selectedDeposit = computed(() => checkoutDepositTotal(
     .filter(row => includedDebtIds.value.includes(row.id))
     .map(row => row.remainingAmount),
 ))
-const appliedDeliveryPrice = computed(() =>
-  checkoutDeliveryFee(needsDelivery.value, deliveryPrice.value))
-// Cart prices and delivery fee are in the sale currency. Deposit / prior-debt
-// payment is settled separately and must not inflate this sale's due amount.
+// Cart prices are in the sale currency. Deposit / prior-debt payment is
+// settled separately and must not inflate this sale's due amount.
 const due = computed(() => checkoutDue(
-  checkoutSaleNet(cartSubtotal(cart.value), appliedDeliveryPrice.value),
+  checkoutSaleNet(cartSubtotal(cart.value), 0),
 ))
 const isCredit = computed(() => paymentMethod.value === 'Credit')
 /** Untouched Paid now pays the grand total in full — a walk-in cash sale
@@ -332,9 +345,6 @@ const dateLabel = computed(() => {
 
 const cashierName = computed(() => String(auth.user?.name || auth.user?.email || 'Cashier'))
 
-const canCreateDelivery = computed(() =>
-  auth.canAccessPage('delivery.create') || auth.canAccessPage('ALL_PAGES'))
-
 /** Add a product to the cart (or bump its quantity), priced from the master
  *  record's current sale price. */
 function addProduct(row: Record<string, unknown>) {
@@ -347,15 +357,18 @@ function addProduct(row: Record<string, unknown>) {
   }
   const existing = cart.value.find(line => line.productId === id)
   if (existing) {
-    if (existing.quantity >= existing.availableStock) {
+    if (existing.quantity >= lineMaxQuantity(existing)) {
       toast.add({ title: t('app.pos.stockLimit'), color: 'warning' })
       return
     }
     existing.quantity += 1
     return
   }
+  // Product UOM setup decides the default sale UOM (base when none is default).
+  const uoms = productUomOptions(row)
+  const selected = uoms.find(uom => uom.isDefault) || uoms.find(uom => uom.isBase) || uoms[0]
   // Product master prices are USD; the cart stores prices in the sale currency.
-  const usdPrice = Number(row.salePrice || 0)
+  const usdPrice = selected ? selected.salePrice : Number(row.salePrice || 0)
   const price = saleCurrency.value === 'KHR' ? usdPrice * saleRate.value : usdPrice
   cart.value.push({
     productId: id,
@@ -364,20 +377,118 @@ function addProduct(row: Record<string, unknown>) {
     availableStock: stock,
     unitPrice: roundMoney(price),
     quantity: 1,
+    uomId: selected?.uomId,
+    uomCode: selected?.code,
+    uomSymbol: selected?.symbol,
+    uomFactor: selected?.factorToBase ?? 1,
+    availableUoms: uoms,
   })
+}
+
+/** Add a manual SERVICE line: description + amount, no product and no stock. */
+function addServiceLine() {
+  if (returnMode.value) return
+  cart.value.push(createServiceLine(`service-${crypto.randomUUID()}`))
+}
+
+/** Service line description (stored in the cart line's name). */
+function updateServiceDescription(productId: string, value: string) {
+  const line = cart.value.find(item => item.productId === productId)
+  if (!line || !line.isService) return
+  line.name = value
+}
+
+/** Every service line needs a description and a positive amount. */
+function serviceLinesValid(): boolean {
+  for (const line of cart.value) {
+    if (!line.isService) continue
+    if (!line.name.trim()) {
+      toast.add({ title: t('app.pos.serviceDescriptionRequired'), color: 'warning' })
+      return false
+    }
+    if (!(Number(line.unitPrice) > 0)) {
+      toast.add({ title: t('app.pos.serviceAmountRequired'), color: 'warning' })
+      return false
+    }
+  }
+  return true
+}
+
+/** Switch one cart line to another sale UOM of the same product. */
+function updateLineUom(productId: string, uomId: string) {
+  const line = cart.value.find(item => item.productId === productId)
+  if (!line || line.isService) return
+  const options = line.availableUoms || []
+  const next = options.find(uom => uom.uomId === uomId)
+  if (!next) return
+  const usdPrice = next.salePrice
+  line.uomId = next.uomId
+  line.uomCode = next.code
+  line.uomSymbol = next.symbol
+  line.uomFactor = next.factorToBase
+  line.unitPrice = roundMoney(saleCurrency.value === 'KHR' ? usdPrice * saleRate.value : usdPrice)
+  // Keep the entered quantity inside the remaining base stock.
+  const max = lineMaxQuantity(line)
+  if (max <= 0) line.quantity = 1
+  else line.quantity = Math.min(line.quantity, max)
+}
+
+/**
+ * Cart line → POS item payload. A line sold in an alternative UOM sends its
+ * base quantity (entered × factor) so inventory stays in the product's base
+ * unit, paired with the effective per-base price so the line total is exactly
+ * `entered quantity × UOM price`. Sold-by-area lines bill in m² unchanged.
+ */
+function saleItemPayload(line: PosCartLine) {
+  // Manual SERVICE line: description + amount, no product/stock.
+  if (line.isService) {
+    return {
+      description: line.name.trim(),
+      quantity: 1,
+      unitPrice: line.unitPrice,
+    }
+  }
+  const base = {
+    productId: line.productId,
+  }
+  // Selected sale UOM snapshot (invoice display; area lines bill in m²).
+  const uom = lineAreaM2(line) == null && line.uomCode
+    ? {
+        uomCode: line.uomCode,
+        ...(Number(line.uomFactor) > 0 ? { uomFactor: Number(line.uomFactor) } : {}),
+      }
+    : {}
+  if (lineAreaM2(line) != null) {
+    return {
+      ...base,
+      quantity: line.quantity,
+      height: line.height,
+      width: line.width,
+      unitPrice: line.unitPrice,
+    }
+  }
+  const factor = Number(line.uomFactor || 1)
+  const baseQuantity = lineBaseQuantity(line)
+  const effectivePrice = factor > 0 && factor !== 1 ? line.unitPrice / factor : line.unitPrice
+  return {
+    ...base,
+    ...uom,
+    quantity: baseQuantity,
+    unitPrice: effectivePrice,
+  }
 }
 
 function changeQty(productId: string, delta: number) {
   const line = cart.value.find(item => item.productId === productId)
   if (!line) return
-  const next = Math.max(1, Math.min(line.availableStock, line.quantity + delta))
+  const next = Math.max(1, Math.min(lineMaxQuantity(line), line.quantity + delta))
   line.quantity = next
 }
 
 /** Sold-by-area line: when both H and W (metres) are set, quantity = m². */
 function updateDimensions(productId: string, height?: number, width?: number) {
   const line = cart.value.find(item => item.productId === productId)
-  if (!line) return
+  if (!line || line.isService) return
   line.height = height
   line.width = width
   const area = lineAreaM2(line)
@@ -398,16 +509,13 @@ function removeLine(productId: string) {
 
 function clearCart() {
   cart.value = []
+  checkoutIdempotencyKey.value = ''
   paidInput.value = undefined
   customerId.value = undefined
   customerName.value = ''
   customerPhone.value = ''
   customerLocation.value = ''
   includedDebtIds.value = []
-  deliveryPrice.value = 0
-  deliveryPhone.value = ''
-  deliveryLocation.value = ''
-  needsDelivery.value = false
   depositInput.value = 0
   paymentMethod.value = 'Cash'
   step.value = 'cart'
@@ -415,6 +523,7 @@ function clearCart() {
 
 async function goNext() {
   if (!cart.value.length) return
+  if (!serviceLinesValid()) return
   await Promise.all([
     store.fetchList('customers'),
     store.fetchList('customerDebts'),
@@ -476,7 +585,7 @@ async function loadReturnSale(saleId: string) {
     const sale = await posCommands.getSale(saleId)
     const productById = new Map(store.list('products').map(row => [String(row.id), row]))
     saleCurrency.value = sale.currency
-    exchangeRateInput.value = sale.currency === 'KHR' ? sale.exchangeRate : undefined
+    exchangeRateInput.value = sale.exchangeRate > 1 ? sale.exchangeRate : undefined
     customerId.value = sale.customerId ? String(sale.customerId) : undefined
     customerName.value = sale.customerName
     returnInvoiceNo.value = sale.invoiceNo
@@ -582,15 +691,13 @@ async function loadEditSale(saleId: string) {
     const sale = await posCommands.getSale(saleId)
     const productById = new Map(store.list('products').map(row => [String(row.id), row]))
     saleCurrency.value = sale.currency
-    exchangeRateInput.value = sale.currency === 'KHR' ? sale.exchangeRate : undefined
+    exchangeRateInput.value = sale.exchangeRate > 1 ? sale.exchangeRate : undefined
     customerId.value = sale.customerId ? String(sale.customerId) : undefined
     customerName.value = sale.customerName
     editInvoiceNo.value = sale.invoiceNo
     cart.value = saleEditCartLines(sale, productById)
     editNote.value = sale.note || ''
     paymentMethod.value = SALE_METHOD_TO_UI[sale.paymentMethod] || 'Cash'
-    deliveryPrice.value = Number(sale.deliveryPrice || 0)
-    needsDelivery.value = Number(sale.deliveryPrice || 0) > 0
     // The paymentMethod watcher clears the tender input; set it after the
     // watcher flush so the saved paid amount survives.
     await nextTick()
@@ -633,15 +740,13 @@ async function loadViewSale(saleId: string) {
     const sale = await posCommands.getSale(saleId)
     const productById = new Map(store.list('products').map(row => [String(row.id), row]))
     saleCurrency.value = sale.currency
-    exchangeRateInput.value = sale.currency === 'KHR' ? sale.exchangeRate : undefined
+    exchangeRateInput.value = sale.exchangeRate > 1 ? sale.exchangeRate : undefined
     customerId.value = sale.customerId ? String(sale.customerId) : undefined
     customerName.value = sale.customerName
     viewInvoiceNo.value = sale.invoiceNo
     cart.value = saleEditCartLines(sale, productById)
     editNote.value = sale.note || ''
     paymentMethod.value = SALE_METHOD_TO_UI[sale.paymentMethod] || 'Cash'
-    deliveryPrice.value = Number(sale.deliveryPrice || 0)
-    needsDelivery.value = Number(sale.deliveryPrice || 0) > 0
     await nextTick()
     paidInput.value = Number(sale.paidAmount || 0) > 0 ? Number(sale.paidAmount) : undefined
     viewMode.value = true
@@ -692,6 +797,7 @@ function editFromView() {
 /** Save the edited invoice (reverse + reapply on the backend). */
 async function saveEditSale() {
   if (!editSaleId.value || !cart.value.length || !canOperate.value || completing.value) return
+  if (!serviceLinesValid()) return
   if (saleCurrency.value === 'KHR' && saleRate.value <= 0) {
     toast.add({ title: t('app.pos.exchangeRateRequired'), color: 'warning' })
     return
@@ -702,17 +808,10 @@ async function saveEditSale() {
       saleId: editSaleId.value,
       customerId: customerId.value ? String(customerId.value) : null,
       customerName: customerName.value || null,
-      items: cart.value.map(line => ({
-        productId: line.productId,
-        quantity: line.quantity,
-        height: line.height,
-        width: line.width,
-        unitPrice: line.unitPrice,
-      })),
+      items: cart.value.map(saleItemPayload),
       paymentMethod: paymentMethod.value,
       paidAmount: paidAmount.value,
       note: editNote.value || null,
-      deliveryPrice: appliedDeliveryPrice.value,
       currency: saleCurrency.value,
       exchangeRate: saleRate.value,
     })
@@ -742,20 +841,14 @@ async function saveEditSale() {
   }
 }
 
-/* ------------------------------ Invoice print size ------------------------------ */
-
-/** Paper-size chooser opened after a successful Submit (A4 default). The
- *  invoice always prints in the sale's own currency (KHR sale → KHR). The
- *  parent owns the open state: choosing A4/A5 prints then closes, while
- *  X/Cancel only closes — the sale is already saved and is never re-submitted.
- *  `pendingDelivery` is snapshotted before the checkout reset so the delivery
- *  note is auto-created (no second form) once the sale + print finish. */
-const pendingDelivery = ref<{ saleId: string, phone: string, location: string, fee: number } | null>(null)
 /** Checkout keypad confirmed: capture the amount paid, then submit the sale. */
 function onPaymentConfirm(amount: number) {
   paidInput.value = Number.isFinite(amount) ? amount : undefined
   void completeSale()
 }
+
+/** Checkout retry key: fresh per new sale, reused on submit retries. */
+const checkoutIdempotencyKey = ref('')
 
 async function completeSale() {
   if (returnMode.value) {
@@ -767,6 +860,7 @@ async function completeSale() {
     return
   }
   if (!cart.value.length || !canOperate.value || completing.value) return
+  if (!serviceLinesValid()) return
   if (outstandingAmount.value > 0 && !customerId.value) {
     toast.add({ title: t('app.pos.creditRequiresCustomer'), color: 'warning' })
     return
@@ -777,44 +871,48 @@ async function completeSale() {
   }
   completing.value = true
   try {
+    // One key per checkout attempt: a network retry reuses the key so the
+    // backend returns the original invoice instead of a duplicate (spec §3.5).
+    if (saleCurrency.value === 'USD') {
+      const rate = await invoiceExchangeRate(exchangeRateInput.value)
+      if (!rate) return
+      exchangeRateInput.value = rate
+    }
+    checkoutIdempotencyKey.value = checkoutIdempotencyKey.value || crypto.randomUUID()
     const snapshot = cart.value.map(line => ({ ...line }))
     const sale = await posCommands.completeSale({
       customerId: customerId.value ? String(customerId.value) : null,
       customerName: customerName.value || null,
-      items: cart.value.map(line => ({
-        productId: line.productId,
-        quantity: line.quantity,
-        height: line.height,
-        width: line.width,
-        // Line prices are already stored in the sale currency.
-        unitPrice: line.unitPrice,
-      })),
+      items: cart.value.map(saleItemPayload),
       paymentMethod: paymentMethod.value,
       paidAmount: paidAmount.value,
-      deliveryPrice: appliedDeliveryPrice.value,
       deposit: depositInput.value,
       includedDebtIds: includedDebtIds.value,
       currency: saleCurrency.value,
       exchangeRate: saleRate.value,
+      idempotencyKey: checkoutIdempotencyKey.value,
     })
     lastSaleNo.value = String(sale.invoiceNo || sale.saleNo || '')
     lastSaleId.value = String(sale.id || '')
-    const shouldAutoCreateDelivery = needsDelivery.value && canCreateDelivery.value
-    // Delivery price captured now — the checkout reset below clears it.
-    const deliveryFee = appliedDeliveryPrice.value
     // Invoice payload comes from the sale receipt contract
     // (GET /pos/sales/{id}/receipt). Falls back to the
     // cart snapshot if the receipt cannot be read. No invoice.pdf call.
     let printLines: SaleInvoicePrintInput['lines'] = snapshot
+    let savedPrintInput: SaleInvoicePrintInput | undefined
     try {
       const receipt = await posCommands.getSaleReceipt(lastSaleId.value)
+      savedPrintInput = saleReceiptPrintInput(receipt, shopName.value)
+      // Stored quantities are BASE units; show the selected sale UOM on the
+      // paper (entered qty = base ÷ factor, unit price = per-base × factor).
       printLines = receipt.items.map(item => ({
         name: item.name,
-        quantity: item.quantity,
+        quantity: uomDisplayQuantity(Number(item.quantity || 0), item.uomFactor),
+        uomCode: item.uomCode,
         height: item.height,
         width: item.width,
         areaM2: item.areaM2,
-        unitPrice: item.unitPrice,
+        unitPrice: uomDisplayUnitPrice(Number(item.unitPrice || 0), item.uomFactor),
+        lineTotal: item.total,
       }))
     }
     catch {
@@ -829,13 +927,15 @@ async function completeSale() {
       // Everything in the print payload is in the sale currency.
       currency: saleCurrency.value,
       lines: printLines,
-      deliveryPrice: appliedDeliveryPrice.value,
       previousDebtAmount: previousDebtTotal.value,
       depositAmount: paidAmount.value,
       outstandingAmount: totalOutstanding.value,
+      exchangeRate: saleRate.value,
+      ...savedPrintInput,
       logoUrl: shopLogoUrl.value || undefined,
       businessName: shopName.value,
       businessAddress: shopAddress.value || undefined,
+      businessDescription: shopDescription.value || undefined,
       businessPhone: shopPhone.value || undefined,
       customerAddress: customerLocation.value || undefined,
       customerPhone: customerPhone.value || undefined,
@@ -844,22 +944,14 @@ async function completeSale() {
       title: `${t('app.pos.saleCompleted')} · ${lastSaleNo.value}`,
       color: 'success',
     })
-    // Capture the post-sale delivery target before the checkout reset below
-    // clears the delivery fields.
-    pendingDelivery.value = shouldAutoCreateDelivery
-      ? { saleId: lastSaleId.value, phone: deliveryPhone.value, location: deliveryLocation.value, fee: deliveryFee }
-      : null
     cart.value = []
+    checkoutIdempotencyKey.value = ''
     paidInput.value = undefined
     customerId.value = undefined
     customerName.value = ''
     customerPhone.value = ''
     customerLocation.value = ''
     includedDebtIds.value = []
-    deliveryPrice.value = 0
-    deliveryPhone.value = ''
-    deliveryLocation.value = ''
-    needsDelivery.value = false
     depositInput.value = 0
     paymentMethod.value = 'Cash'
     saleCurrency.value = 'USD'
@@ -870,45 +962,17 @@ async function completeSale() {
     void store.fetchList('customers')
     void store.fetchList('customerDebts')
     void store.fetchList('stockMovements')
-    // Print in the paper size chosen on the payment keypad (A4 / A5), in the
-    // sale's own currency — no print dialog. Printing must never fail the sale.
-    const delivery = pendingDelivery.value
-    pendingDelivery.value = null
+    // Print immediately: the browser print dialog opens with the saved
+    // receipt snapshot — no in-app preview step. Printing always uses that
+    // saved document, never the in-memory cart.
     try {
-      await printSaleInvoice(printInput, printPaperSize.value)
+      await printSaleInvoice(printInput)
     }
     catch {
-      // ignore — the sale is already saved
+      // ignore — the sale is already saved; it can be reprinted from Sales Report
     }
-    finally {
-      lastSaleNo.value = ''
-      lastSaleId.value = ''
-      if (delivery) {
-        // Delivery was toggled on at checkout: create the note automatically
-        // (every sold qty, destination + fee) so the cashier never rebuilds it.
-        try {
-          const note = await deliveryCommands.createDeliveryNoteFromSale(delivery.saleId, {
-            deliveryPhone: delivery.phone || null,
-            deliveryLocation: delivery.location || null,
-            deliveryFee: delivery.fee || null,
-          })
-          toast.add({
-            title: `${t('app.pos.deliveryCreated')} · ${note.deliveryNo ?? ''}`,
-            color: 'success',
-          })
-          void store.fetchList('deliveryNotes')
-        }
-        catch (error: unknown) {
-          if (!isApiErrorHandled(error)) {
-            toast.add({
-              title: t('app.pos.deliveryCreateFailed'),
-              description: apiErrorMessage(error, t('app.pos.deliveryCreateFailed')),
-              color: 'error',
-            })
-          }
-        }
-      }
-    }
+    lastSaleNo.value = ''
+    lastSaleId.value = ''
   }
   catch (error: unknown) {
     if (!isApiErrorHandled(error)) {
@@ -1011,9 +1075,12 @@ async function completeSale() {
         :disabled="!canOperate"
         :return-mode="returnMode"
         @change-qty="changeQty"
+        @add-service="addServiceLine"
+        @update-description="updateServiceDescription"
         @update-dimensions="updateDimensions"
         @update-price="updatePrice"
         @update-sale-currency="onSaleCurrencyRequested"
+        @select-uom="updateLineUom"
         @remove="removeLine"
         @clear="clearCart"
         @back="leavePos"
@@ -1027,13 +1094,10 @@ async function completeSale() {
       v-model:customer-name="customerName"
       v-model:payment-method="paymentMethod"
       v-model:paid-input="paidInput"
-      v-model:delivery-price="deliveryPrice"
-      v-model:delivery-phone="deliveryPhone"
-      v-model:delivery-location="deliveryLocation"
-      v-model:needs-delivery="needsDelivery"
       v-model:deposit-input="depositInput"
       v-model:included-debt-ids="includedDebtIds"
-      v-model:paper-size="printPaperSize"
+        :additional-charge="additionalCharge"
+        :additional-charge-editable="!editMode"
       :customer-phone="customerPhone"
       :customer-location="customerLocation"
       :sale-currency="saleCurrency"
@@ -1051,6 +1115,7 @@ async function completeSale() {
       @update:return-reason="returnReason = $event"
       @update:return-restock="returnRestock = $event"
       @back="goBack"
+        @update:additional-charge="updateAdditionalCharge"
       @complete="completeSale"
       @pay="onPaymentConfirm"
     />

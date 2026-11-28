@@ -26,9 +26,6 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://localhost:6379/0"
 
-    celery_broker_url: str = "amqp://mj:mj@localhost:5672/mj"
-    celery_result_backend: str = "redis://localhost:6379/2"
-
     jwt_secret_key: str = _DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
     # Keep users signed in for a full day; the refresh token (below) renews the
@@ -47,7 +44,7 @@ class Settings(BaseSettings):
     telegram_link_code_expire_minutes: int = 10
     # Public SPA origin, used to build the Telegram reset-password deep link.
     frontend_base_url: str = ""
-    # Hour (UTC) for the daily Telegram summary. Runs in this API process.
+    # Legacy env compatibility; scheduling now uses Telegram time + timezone in Settings.
     daily_summary_scan_hour: int = 7
     scheduler_enabled: bool = True
 
@@ -74,9 +71,18 @@ class Settings(BaseSettings):
     # so they request a wide page; keep the server-side cap generous.
     max_page_size: int = 500
 
-    # Product / shop / brand images on local disk (not S3/MinIO).
+    # Object storage for images/avatars/attachments — ALWAYS the local
+    # filesystem (Docker bind mount in deployment, plain dir in dev/tests).
+    object_storage_driver: str = "local"  # kept for the driver interface
     local_storage_dir: str = "var/media"
     max_upload_bytes: int = 5 * 1024 * 1024
+
+    # Local database backups (pg_dump custom-format files).
+    local_backup_dir: str = "var/backups"
+    local_backup_pg_dump_bin: str = ""
+    # Optional deployment override for the retention count (0 = use the
+    # `backup.keep_versions` setting).
+    backup_keep_versions: int = 0
 
     @property
     def cors_origin_list(self) -> list[str]:

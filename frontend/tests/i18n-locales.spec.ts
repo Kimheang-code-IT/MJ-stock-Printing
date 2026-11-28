@@ -5,10 +5,6 @@ import {
   buildSaleInvoiceHtml,
 } from '../app/utils/print/invoice'
 import { printPageCss } from '../app/utils/print/html'
-import {
-  deliveryStatusLabelKey,
-  invoiceDeliveryStatusLabelKey,
-} from '../app/utils/delivery/notes'
 import en from '../i18n/locales/en.json'
 import km from '../i18n/locales/km.json'
 
@@ -50,8 +46,8 @@ describe('i18n locale files', () => {
       'app.nav.dashboard',
       'app.nav.stock',
       'app.nav.pos',
-      'app.nav.deliveryNotes',
       'app.nav.setup',
+      'app.nav.masterData',
       'app.nav.reports',
       'app.nav.administration',
     ]
@@ -61,18 +57,13 @@ describe('i18n locale files', () => {
     }
   })
 
-  it('stock, POS, delivery, settings and debt keys exist in both locales', () => {
+  it('stock, POS, settings and debt keys exist in both locales', () => {
     const keys = [
       'app.stock.tabProducts',
-      'app.stock.tabMovements',
       'app.stock.newProduct',
       'app.pos.completeSale',
       'app.pos.paymentMethod',
       'app.pos.paidAmount',
-      'app.delivery.deliveryNo',
-      'app.delivery.deliverableLines',
-      'app.delivery.statusPending',
-      'app.delivery.statusDelivered',
       'app.debt.recordPayment',
       'core.settings.telegramNotificationsTitle',
       'core.settings.saleNotifications',
@@ -86,13 +77,10 @@ describe('i18n locale files', () => {
 
   it('Khmer uses the approved business terminology', () => {
     const nav = km.app.nav as Record<string, string>
-    const pages = km.app.pages as Record<string, string>
     expect(nav.dashboard).toBe('ផ្ទាំងគ្រប់គ្រង')
     expect(nav.stock).toBe('ស្តុក')
-    expect(nav.deliveryNotes).toBe('ការដឹកជញ្ជូន')
     expect(nav.setup).toBe('ការកំណត់ទិន្នន័យ')
     expect(nav.administration).toBe('ការគ្រប់គ្រងប្រព័ន្ធ')
-    expect(pages.stockMovements).toBe('ចលនាស្តុក')
   })
 
   it('locale JSON files are valid UTF-8 without mojibake artifacts', () => {
@@ -104,7 +92,7 @@ describe('i18n locale files', () => {
   })
 })
 
-describe('invoice bilingual labels (A4 + A5 share one template)', () => {
+describe('invoice bilingual labels (A4, one shared template)', () => {
   const input = {
     shopName: 'Demo Shop',
     invoiceNo: 'INV-000020',
@@ -113,63 +101,38 @@ describe('invoice bilingual labels (A4 + A5 share one template)', () => {
     cashier: 'admin',
     currency: 'USD',
     lines: [{ name: 'Glove', quantity: 1, unitPrice: 3.15 }],
+    amountInWords: 'US DOLLARS THREE AND FIFTEEN CENTS ONLY',
     deliveryPrice: 0,
     previousDebtAmount: 0,
     depositAmount: 0,
     outstandingAmount: 3.15,
   }
 
-  it('renders the same bilingual labels on A4 and A5', () => {
-    for (const size of ['A4', 'A5'] as const) {
-      const html = buildSaleInvoiceHtml(input, size)
-      expect(html).toContain('<span>វិក្កយបត្រ</span><span>INVOICE</span>')
-      expect(html).toContain('លេខវិក្កយបត្រ / Invoice No')
-      expect(html).toContain('កាលបរិច្ឆេទ / Date')
-      expect(html).toContain('ឈ្មោះសហគ្រាស ឬអតិថិជន / Enterprise name/Customer')
-      expect(html).toContain('លុយ ជាអក្សរ / Amount in words')
-      expect(html).toContain('<tr class="head-km">')
-      expect(html).toContain('<tr class="head-en">')
-      expect(html).toContain('<th>បរិយាយមុខទំនិញ ឬសេវាកម្ម</th>')
-      expect(html).toContain('<th>Description of Goods or Services</th>')
-      expect(html).toContain('<th class="num center">Height</th>')
-      expect(html).toContain('<th class="num center">Width</th>')
-      expect(html).toContain('<th class="num center">m</th>')
-      expect(html).toContain('<th class="num center">Qty</th>')
-      expect(html).toContain('<th class="num center">Price/m²</th>')
-      expect(html).toContain('<th class="num">Amount</th>')
-      expect(html).toContain('សរុប / Total (USD)')
-      expect(html).toContain("Customer&#39;s Signature &amp; Name")
-      expect(html).toContain("Seller&#39;s Signature &amp; Name")
-    }
+  it('renders the bilingual labels on A4', () => {
+    const html = buildSaleInvoiceHtml(input, 'A4')
+    expect(html).toContain('<span>វិក្កយបត្រ</span><span>INVOICE</span>')
+    expect(html).toContain('លេខវិក្កយបត្រ:<small>Invoice No:</small>')
+    expect(html).toContain('កាលបរិច្ឆេទ:<small>Date:</small>')
+    expect(html).toContain('ឈ្មោះសហគ្រាស ឬអតិថិជន:<small>Enterprise name/Customer:</small>')
+    expect(html).toContain('លុយជាអក្សរ:<small>Amount in words:</small>')
+    expect(html).toContain('<tr class="head-km">')
+    expect(html).toContain('<tr class="head-en">')
+    expect(html).toContain('<th>បរិយាយមុខទំនិញ ឬសេវាកម្ម</th>')
+    expect(html).toContain('<th>Description of Goods or Services</th>')
+    expect(html).toContain('<th class="num center">Height</th>')
+    expect(html).toContain('<th class="num center">Width</th>')
+    expect(html).toContain('<th class="num center">m</th>')
+    expect(html).toContain('<th class="num center">Qty</th>')
+    expect(html).toContain('<th class="num center">U.Price</th>')
+    expect(html).toContain('<th class="num">Amount</th>')
+    expect(html).toContain('សរុបបូកបញ្ចូល')
+    expect(html).toContain("Customer&#39;s Signature &amp; Name")
+    expect(html).toContain("Seller&#39;s Signature &amp; Name")
   })
 })
 
-describe('delivery status i18n label mapping', () => {
-  it('maps every delivery status to an existing key in both locales', () => {
-    const statuses = ['Pending', 'Preparing', 'Out for Delivery', 'Delivered', 'Failed', 'Returned']
-    const enSet = new Set(enKeys)
-    const kmSet = new Set(kmKeys)
-    for (const status of statuses) {
-      const key = deliveryStatusLabelKey(status)
-      expect(enSet.has(key), key).toBe(true)
-      expect(kmSet.has(key), key).toBe(true)
-    }
-  })
-
-  it('maps invoice delivery statuses to existing keys in both locales', () => {
-    const enSet = new Set(enKeys)
-    const kmSet = new Set(kmKeys)
-    for (const raw of ['FULLY_DELIVERED', 'PARTIALLY_DELIVERED', 'PENDING', 'unknown']) {
-      const key = invoiceDeliveryStatusLabelKey(raw)
-      expect(enSet.has(key), key).toBe(true)
-      expect(kmSet.has(key), key).toBe(true)
-    }
-  })
-})
-
-describe('print page setup for both paper sizes', () => {
-  it('A4 and A5 both define @page rules', () => {
-    expect(printPageCss('A4')).toContain('@page { size: A4;')
-    expect(printPageCss('A5')).toContain('@page { size: A5;')
+describe('print page setup', () => {
+  it('A4 defines @page rules', () => {
+    expect(printPageCss('A4')).toContain('@page { size: A4 portrait;')
   })
 })

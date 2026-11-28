@@ -24,13 +24,17 @@ async def test_app_info_round_trip_and_reset(client):
 
     updated = await client.patch(
         "/api/v1/settings/app-info",
-        json={"businessName": "Surface Test Pharmacy", "supportEmail": "ops@example.com"},
+        json={"businessName": "Surface Test Pharmacy", "supportEmail": "ops@example.com",
+              "description": "សេវាកម្មបោះពុម្ព\nPrinting & Design Services", "address": "អាសយដ្ឋាន\nPhnom Penh"},
         headers=headers,
     )
     assert updated.status_code == 200, updated.text
     info = updated.json()["data"]
     assert info["businessName"] == "Surface Test Pharmacy"
     assert info["supportEmail"] == "ops@example.com"
+    saved = (await client.get("/api/v1/settings/app-info", headers=headers)).json()["data"]
+    assert saved["description"] == "សេវាកម្មបោះពុម្ព\nPrinting & Design Services"
+    assert saved["address"] == "អាសយដ្ឋាន\nPhnom Penh"
 
     config = (await client.get("/api/v1/settings/app-config", headers=headers)).json()["data"]
     assert config["telegram"]["botDisplayName"] == "Surface Test Pharmacy"
@@ -38,6 +42,7 @@ async def test_app_info_round_trip_and_reset(client):
     reset = await client.post("/api/v1/settings/app-info/reset", headers=headers)
     assert reset.status_code == 200, reset.text
     assert reset.json()["data"]["businessName"] == "MJ Printing"
+    assert reset.json()["data"]["description"] == ""
 
 
 async def test_app_config_write_accepts_payment_invoice_toggle(client):

@@ -2,18 +2,16 @@
 
 import asyncio
 import logging
+from html import escape
 
 from app.core.config import settings
+from app.shared.telegram.tree import leaf, tree_message
 
 logger = logging.getLogger("mj.telegram")
 
 _RESET_TITLES = {
     "en": "Password Reset Code",
     "km": "លេខកូដកំណត់ពាក្យសម្ងាត់ឡើងវិញ",
-}
-_RESET_BODIES = {
-    "en": "Your password reset code is:\n\n{code}\n\nIt expires in {minutes} minutes.",
-    "km": "លេខកូដកំណត់ពាក្យសម្ងាត់របស់អ្នកគឺ:\n\n{code}\n\nផុតកំណត់ក្នុងរយៈពេល {minutes} នាទី។",
 }
 _RESET_LINKS = {
     "en": "Or reset directly:",
@@ -28,17 +26,18 @@ def normalize_language(value) -> str:
 def format_reset_code_text(
     code: str, minutes: int, *, handoff_url: str | None = None, lang: str = "en"
 ) -> str:
-    """Card-style (Telegram HTML) password-reset message with the code in a
-    monospace block. `lang` follows the Settings notification language."""
+    """Private reset tree; never part of a business-message broadcast."""
     language = normalize_language(lang)
-    lines = [
-        f"🔐 <b>{_RESET_TITLES[language]}</b>",
-        "",
-        _RESET_BODIES[language].format(code=f"<code>{code}</code>", minutes=minutes),
-    ]
+    text = tree_message(f"🔐 {_RESET_TITLES[language]}", [
+        leaf('Code' if language == 'en' else 'លេខកូដ', code),
+        leaf('Expires in' if language == 'en' else 'ផុតកំណត់ក្នុង',
+             f'{minutes} minutes' if language == 'en' else f'{minutes} នាទី'),
+        leaf('Security' if language == 'en' else 'សុវត្ថិភាព',
+             'Do not share this code.' if language == 'en' else 'កុំចែករំលែកលេខកូដនេះ។'),
+    ])
     if handoff_url:
-        lines += ["", f"{_RESET_LINKS[language]} {handoff_url}"]
-    return "\n".join(lines)
+        text += f'\n<a href="{escape(handoff_url, quote=True)}">{_RESET_LINKS[language]}</a>'
+    return text
 
 
 async def _notification_language(session) -> str:
@@ -47,6 +46,14 @@ async def _notification_language(session) -> str:
     return normalize_language(
         await get_setting_value(session, "telegram", "notification_language", "en")
     )
+
+
+async def password_reset_enabled(session) -> bool:
+    from app.modules.administration.service import get_setting_value
+
+    return bool(settings.telegram_enabled
+                and await get_setting_value(session, 'telegram', 'enabled', True)
+                and await get_setting_value(session, 'telegram', 'enable_password_reset', True))
 
 
 def queue_reset_code_delivery(
@@ -80,9 +87,12 @@ def queue_reset_code_delivery(
         language = "en"
         try:
             async with SessionFactory() as session:
+                if not await password_reset_enabled(session):
+                    return
                 language = await _notification_language(session)
-        except Exception:  # noqa: BLE001 - fall back to English, never fail the send
-            logger.warning("Could not read the notification language; using English")
+        except Exception:  # noqa: BLE001 - never bypass a disabled reset setting
+            logger.warning("Could not read password-reset delivery settings; delivery skipped")
+            return
         text = format_reset_code_text(code, ttl, handoff_url=handoff_url, lang=language)
         ok = await send_message(str(chat_id), text, parse_mode="HTML")
         if not ok:

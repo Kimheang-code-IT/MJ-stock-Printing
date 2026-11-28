@@ -4,10 +4,8 @@ import type { PaginationState } from '@tanstack/vue-table'
 import { formatMoney } from '~/composables/module/useModule'
 import { PAYMENT_METHODS } from '~/config/pos-options'
 import type { PosCartLine } from '~/utils/pos/cart'
-import type { PrintPaperSize } from '~/utils/print/html'
 import { cartSubtotal, lineNet, roundMoney } from '~/utils/pos/cart'
 import {
-  checkoutDeliveryFee,
   checkoutDue,
   checkoutSaleNet,
   type CheckoutDebtRow,
@@ -24,13 +22,10 @@ const props = defineProps<{
   customerName: string
   customerPhone: string
   customerLocation: string
-  /** Delivery destination (dialog-managed; prefilled from the customer). */
-  deliveryPhone: string
-  deliveryLocation: string
   paymentMethod: string
   paidInput?: number
-  deliveryPrice: number
-  needsDelivery: boolean
+  additionalCharge?: number
+  additionalChargeEditable?: boolean
   depositInput: number
   includedDebtIds: string[]
   debts: CheckoutDebtRow[]
@@ -53,8 +48,6 @@ const props = defineProps<{
   returnMode?: boolean
   returnReason?: string
   returnRestock?: boolean
-  /** Invoice paper size (A4 / A5) chosen on the keypad. */
-  paperSize?: PrintPaperSize
 }>()
 
 const emit = defineEmits<{
@@ -64,21 +57,18 @@ const emit = defineEmits<{
   'update:customerLocation': [value: string]
   'update:paymentMethod': [value: string]
   'update:paidInput': [value: number | undefined]
-  'update:deliveryPrice': [value: number]
-  'update:deliveryPhone': [value: string]
-  'update:deliveryLocation': [value: string]
-  'update:needsDelivery': [value: boolean]
+  'update:additionalCharge': [value: number | undefined]
   'update:depositInput': [value: number]
   'update:includedDebtIds': [value: string[]]
   'update:returnReason': [value: string]
   'update:returnRestock': [value: boolean]
-  'update:paperSize': [value: PrintPaperSize]
   back: []
   complete: []
   pay: [amount: number]
 }>()
 
 const { t } = useI18n()
+const paymentMethodOptions: string[] = [...PAYMENT_METHODS]
 /** Every checkout amount is in the inherited sale currency — no conversion. */
 const money = (value: unknown) => formatMoney(Number(value || 0), props.saleCurrency)
 const fieldUi = { base: 'text-base' }
@@ -87,7 +77,6 @@ const search = ref('')
 const pagination = ref<PaginationState>({ pageIndex: 0, pageSize: 20 })
 const noEmptyDescription = ' '
 const debtOpen = ref(false)
-const deliveryInfoOpen = ref(false)
 const customerCreateOpen = ref(false)
 /** When true the right block is replaced by the amount-paid keypad. */
 const paying = ref(false)
@@ -162,6 +151,10 @@ const columns = computed<TableColumn<CheckoutLineRow>[]>(() => [
     header: t('app.pos.qty'),
     enableSorting: false,
     meta: { class: { td: 'text-end tabular-nums whitespace-nowrap', th: 'text-end' } },
+    cell: ({ row }) => {
+      const code = String(row.original.uomCode || '').trim()
+      return code ? `${row.original.quantity} ${code}` : String(row.original.quantity)
+    },
   },
   {
     accessorKey: 'unitPrice',
@@ -194,11 +187,9 @@ const selectedCustomerName = computed(() =>
   || '')
 
 const subtotal = computed(() => cartSubtotal(props.cart))
-const appliedDeliveryPrice = computed(() =>
-  checkoutDeliveryFee(props.needsDelivery, props.deliveryPrice))
 // Sale amounts only — deposit / prior-debt payment is settled separately.
 const grandTotal = computed(() =>
-  checkoutSaleNet(subtotal.value, appliedDeliveryPrice.value))
+  checkoutSaleNet(subtotal.value, 0))
 const due = computed(() => checkoutDue(grandTotal.value))
 const returnTotal = computed(() => grandTotal.value)
 const canComplete = computed(() =>
@@ -219,12 +210,6 @@ const returnRestockProxy = computed({
 const includedDebtIdsProxy = computed({
   get: () => props.includedDebtIds,
   set: (value: string[]) => emit('update:includedDebtIds', value),
-})
-
-/** Paper size for the post-sale invoice print (A4 / A5) chosen on the keypad. */
-const paperSizeModel = computed<PrintPaperSize>({
-  get: () => props.paperSize ?? 'A4',
-  set: value => emit('update:paperSize', value),
 })
 
 const customerDebtBalance = computed(() =>
@@ -294,18 +279,6 @@ function openDebts() {
   debtOpen.value = true
 }
 
-function emitDeliveryPrice(value: unknown) {
-  const amount = value == null || value === '' ? 0 : Number(value)
-  emit('update:deliveryPrice', Number.isFinite(amount) ? Math.max(0, amount) : 0)
-}
-
-function onNeedsDelivery(value: unknown) {
-  emit('update:needsDelivery', value === true)
-  // Checking Delivery opens the delivery-info dialog (phone / location /
-  // price for this invoice); unchecking keeps the entered values.
-  if (value === true) deliveryInfoOpen.value = true
-}
-
 /** Next: swap the right block for the inline amount-paid keypad. */
 function startPayment() {
   if (!canComplete.value) return
@@ -318,22 +291,15 @@ function onKeypadConfirm(amount: number) {
 
 // Leave the keypad once the sale/cart is cleared (successful submit).
 watch(() => props.cart.length, (length) => {
-  if (!length) paying.value = false
+  if (!length) {
+    paying.value = false
+  }
 })
 </script>
 
 <template>
   <section class="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 lg:flex-row">
     <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div
-        v-if="returnMode"
-        class="flex shrink-0 items-center justify-end gap-3 px-1 pb-2"
-      >
-        <div class="inline-flex items-center gap-2 rounded-sm bg-warning/10 px-3 py-1 text-sm font-medium text-warning">
-          <UIcon name="i-lucide-undo-2" class="size-4" />
-          {{ t('app.pos.returnMode') }}
-        </div>
-      </div>
       <TableAppListTable
         v-model:search="search"
         v-model:pagination="pagination"
@@ -350,7 +316,6 @@ watch(() => props.cart.length, (length) => {
       <div class="flex min-h-full flex-col gap-3 rounded-sm border border-default bg-default p-4">
         <PosPaymentKeypad
           v-if="!returnMode && paying"
-          v-model:paper-size="paperSizeModel"
           :total="due"
           :currency="saleCurrency"
           :payment-method="paymentMethod"
@@ -412,6 +377,7 @@ watch(() => props.cart.length, (length) => {
               class="flex-1"
               color="warning"
               size="xl"
+              icon="i-lucide-undo-2"
               :disabled="!canComplete"
               :loading="completing"
               :label="t('app.reports.confirmReturn')"
@@ -420,18 +386,8 @@ watch(() => props.cart.length, (length) => {
           </div>
         </div>
         <div v-else class="flex flex-1 flex-col gap-6">
-          <!-- Top: Delivery / Debt / Add customer on one line. -->
-          <div class="grid grid-cols-3 gap-2">
-            <UButton
-              block
-              size="lg"
-              :color="needsDelivery ? 'error' : 'neutral'"
-              variant="solid"
-              icon="i-lucide-truck"
-              :label="t('app.pos.needsDelivery')"
-              :disabled="disabled"
-              @click="onNeedsDelivery(!needsDelivery)"
-            />
+          <!-- Top: Debt / Add customer on one line. -->
+          <div class="grid grid-cols-2 gap-2">
             <UButton
               block
               size="lg"
@@ -471,6 +427,7 @@ watch(() => props.cart.length, (length) => {
               size="lg"
               :ui="fieldUi"
               :placeholder="t('app.pos.customerSearchPlaceholder')"
+              :aria-label="t('app.pos.customerName')"
               :search-input="true"
               :disabled="disabled"
               @update:model-value="onCustomerPick"
@@ -483,11 +440,32 @@ watch(() => props.cart.length, (length) => {
           >
             <USelect
               :model-value="paymentMethod"
-              :items="canOperate ? [...PAYMENT_METHODS] : ['Cash']"
+              :items="paymentMethodOptions"
               class="w-full"
               size="lg"
               :disabled="disabled"
               @update:model-value="emit('update:paymentMethod', String($event))"
+            />
+          </UFormField>
+
+          <UFormField
+            v-if="!viewMode && additionalChargeEditable !== false"
+            :label="t('app.pos.additionalCharge')"
+            :help="t('app.pos.additionalChargeHint')"
+            size="md"
+          >
+            <CommonAppMoneyField
+              inline
+              :model-value="additionalCharge || undefined"
+              :currency="saleCurrency"
+              :min="0"
+              :step="0.01"
+              class="w-full"
+              size="lg"
+              align="right"
+              :aria-label="t('app.pos.additionalCharge')"
+              :disabled="disabled"
+              @update:model-value="value => emit('update:additionalCharge', value)"
             />
           </UFormField>
 
@@ -559,18 +537,6 @@ watch(() => props.cart.length, (length) => {
       v-model:selected-ids="includedDebtIdsProxy"
       :debts="debts"
       :currency="currency"
-    />
-
-    <PosDeliveryInfoDialog
-      v-model:open="deliveryInfoOpen"
-      :customer-phone="customerPhone"
-      :customer-location="customerLocation"
-      :delivery-price="deliveryPrice"
-      :currency="saleCurrency"
-      :disabled="disabled"
-      @update:delivery-phone="emit('update:deliveryPhone', $event)"
-      @update:delivery-location="emit('update:deliveryLocation', $event)"
-      @update:delivery-price="emitDeliveryPrice"
     />
 
     <PosCustomerCreateDialog

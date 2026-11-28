@@ -22,6 +22,10 @@ export const ApiEndpoints = {
   BRANDS: '/api/v1/brands',
   BRAND: (id: string) => `/api/v1/brands/${id}`,
 
+  UOMS: '/api/v1/uoms',
+  UOM: (id: string) => `/api/v1/uoms/${id}`,
+  UOM_CONVERT: '/api/v1/uoms/convert',
+
   PRODUCTS: '/api/v1/products',
   PRODUCT: (id: string) => `/api/v1/products/${id}`,
 
@@ -55,7 +59,6 @@ export const ApiEndpoints = {
   /** Original sale detail (lines + currency) for POS return mode. */
   SALE_DETAIL: (id: string) => `/api/v1/pos/sales/${id}`,
   POS_PRODUCT_SEARCH: '/api/v1/pos/products/search',
-  POS_PRODUCT_DELIVERY_NOTE: (saleId: string) => `/api/v1/pos/sales/${saleId}/delivery`,
   /** Stock Out dialog click-through: invoice detail behind one SALE movement. */
   MOVEMENT_INVOICE: (movementId: string) => `/api/v1/stock/movements/${movementId}/invoice`,
 
@@ -65,22 +68,28 @@ export const ApiEndpoints = {
   REPORT_PURCHASES: '/api/v1/reports/purchases',
   REPORT_SALE_RETURNS: '/api/v1/reports/sale-returns',
   REPORT_PURCHASE_RETURNS: '/api/v1/reports/purchase-returns',
+  /** Finance → Payments ledger: one row per immutable payment tender. */
+  REPORT_PAYMENTS: '/api/v1/reports/payments',
 
   /** Generic Excel/PDF export: the page posts its filtered rows for download. */
   EXPORT_TABLE: '/api/v1/export/table',
 
-  DELIVERY_NOTES: '/api/v1/delivery',
-  DELIVERY_NOTE: (id: string) => `/api/v1/delivery/${id}`,
-  DELIVERY_NOTE_STATUS: (id: string) => `/api/v1/delivery/${id}/status`,
-  DELIVERY_NOTE_DELIVERABLE_INVOICES: '/api/v1/delivery/deliverable-invoices',
-
   /** Spec §7 Stock: one create path per operation — never a generic /stock/operations. */
   STOCK_IN: '/api/v1/stock/in',
   STOCK_IN_DOC: (id: string) => `/api/v1/stock/in/${id}`,
+  /** Purchase draft lifecycle (docs/04): DRAFT → CONFIRMED / CANCELLED. */
+  STOCK_IN_DRAFTS: '/api/v1/stock/in/drafts',
+  STOCK_IN_DRAFT: (id: string) => `/api/v1/stock/in/${id}/draft`,
+  STOCK_IN_CONFIRM: (id: string) => `/api/v1/stock/in/${id}/confirm`,
+  STOCK_IN_CANCEL: (id: string) => `/api/v1/stock/in/${id}/cancel`,
+  /** Safe payment reversal (docs/05): one compensating entry per original. */
+  PAYMENT_REVERSE: (id: string) => `/api/v1/pos/payments/${id}/reverse`,
+  /** Reverse Back a recorded return (sale / purchase): restore + compensating entries. */
+  SALE_RETURN_REVERSE: (id: string) => `/api/v1/pos/sale-returns/${id}/reverse`,
+  PURCHASE_RETURN_REVERSE: (id: string) => `/api/v1/stock/purchase-returns/${id}/reverse`,
   STOCK_IN_RETURN: (id: string) => `/api/v1/stock/in/${id}/return`,
   STOCK_ADJUST: '/api/v1/stock/adjust',
   STOCK_DAMAGE: '/api/v1/stock/damage',
-  STOCK_EXPIRE: '/api/v1/stock/expire',
   /** Single-product quick operation (adjustment delta) from the Stock list. */
   STOCK_OPERATIONS: '/api/v1/stock/operations',
   STOCK_MOVEMENTS: '/api/v1/stock/movements',
@@ -90,6 +99,11 @@ export const ApiEndpoints = {
   PRODUCT_COST_HISTORY: (id: string) => `/api/v1/stock/products/${id}/cost-history`,
 
   DASHBOARD: '/api/v1/dashboard/summary',
+
+  /** New-schema accounting periods (Reports → Accounting Period page).
+   *  Ships with the accounting-period backend; until then the page shows an
+   *  empty/error state. */
+  ACCOUNTING_PERIODS: '/api/v1/admin/accounting-periods',
   /** Canonical Finance summary (spec §7 Reports). */
   FINANCE: '/api/v1/reports/finance',
   /** Legacy alias kept for backends that still expose /summary — tried on 404. */
@@ -144,21 +158,23 @@ export const ApiEndpoints = {
 export const CollectionEndpoints = {
   categories: ApiEndpoints.CATEGORIES,
   brands: ApiEndpoints.BRANDS,
+  uoms: ApiEndpoints.UOMS,
   products: ApiEndpoints.PRODUCTS,
   suppliers: ApiEndpoints.SUPPLIERS,
   customers: ApiEndpoints.CUSTOMERS,
   sales: ApiEndpoints.REPORT_SALES,
-  deliveryNotes: ApiEndpoints.DELIVERY_NOTES,
   // Purchase Report reads the report path; creating stock-in goes through
   // ApiEndpoints.STOCK_IN (PosCommandRepository.createStockOperation).
   stockIns: ApiEndpoints.REPORT_PURCHASES,
   saleReturns: ApiEndpoints.REPORT_SALE_RETURNS,
   purchaseReturns: ApiEndpoints.REPORT_PURCHASE_RETURNS,
+  payments: ApiEndpoints.REPORT_PAYMENTS,
   stockMovements: ApiEndpoints.STOCK_MOVEMENTS,
   customerDebtPayments: ApiEndpoints.CUSTOMERS,
   customerDebts: ApiEndpoints.CUSTOMER_DEBTS,
   supplierDebtPayments: ApiEndpoints.SUPPLIERS,
   supplierDebts: ApiEndpoints.SUPPLIER_DEBTS,
+  accountingPeriods: ApiEndpoints.ACCOUNTING_PERIODS,
   // Operating-expense list rows come from the finance ledger (entries);
   // creation goes through POST /reports/finance/expenses.
   expenses: ApiEndpoints.FINANCE_ENTRIES,

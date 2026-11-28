@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { formatMoney } from '~/composables/module/useModule'
-import type { PrintPaperSize } from '~/utils/print/html'
 
 /**
  * POS inline payment keypad: an on-screen numeric keypad (tablet/iPad friendly)
@@ -25,9 +24,6 @@ const emit = defineEmits<{
   confirm: [amount: number]
   cancel: []
 }>()
-
-/** Invoice paper size chosen on the keypad (A4 / A5). */
-const paperSize = defineModel<PrintPaperSize>('paperSize', { default: 'A4' })
 
 const { t } = useI18n()
 
@@ -131,26 +127,6 @@ function confirm() {
 
 <template>
   <div class="flex flex-1 flex-col gap-3">
-    <!-- Paper size toggle (replaces the post-sale print dialog). -->
-    <div class="grid grid-cols-2 gap-2">
-      <UButton
-        block
-        size="lg"
-        :color="paperSize === 'A4' ? 'primary' : 'neutral'"
-        :variant="paperSize === 'A4' ? 'solid' : 'soft'"
-        :label="t('app.pos.paperA4')"
-        @click="paperSize = 'A4'"
-      />
-      <UButton
-        block
-        size="lg"
-        :color="paperSize === 'A5' ? 'primary' : 'neutral'"
-        :variant="paperSize === 'A5' ? 'solid' : 'soft'"
-        :label="t('app.pos.paperA5')"
-        @click="paperSize = 'A5'"
-      />
-    </div>
-
     <div class="flex items-center justify-between rounded-sm bg-elevated/60 px-3 py-2 text-base">
       <span class="text-muted">{{ t('app.pos.total') }}</span>
       <span class="font-semibold tabular-nums">{{ money(total) }}</span>

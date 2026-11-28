@@ -6,7 +6,6 @@ import {
   customerDebtPayments,
   customerDebts,
   customers,
-  deliveryNotes,
   expenses,
   products,
   purchaseReturns,
@@ -33,7 +32,6 @@ export interface MockCollections {
   customers: AppRecord[]
   sales: AppRecord[]
   saleReturns: AppRecord[]
-  deliveryNotes: AppRecord[]
   stockIns: AppRecord[]
   purchaseReturns: AppRecord[]
   stockMovements: AppRecord[]
@@ -66,7 +64,6 @@ export function useMockDb(): MockDb {
         customers: structuredClone(customers),
         sales: structuredClone(sales),
         saleReturns: structuredClone(saleReturns),
-        deliveryNotes: structuredClone(deliveryNotes),
         stockIns: structuredClone(stockIns),
         purchaseReturns: structuredClone(purchaseReturns),
         stockMovements: structuredClone(stockMovements),

@@ -36,7 +36,7 @@ const reference = ref('')
 const busy = ref(false)
 
 /** Debt payments settle cash/bank — not new credit. */
-const methodOptions = PAYMENT_METHODS.filter(method => method !== 'Credit')
+const methodOptions = PAYMENT_METHODS
 
 /** The debt's own currency (from its source document) always wins — historical
  *  debts/payments must never be displayed or settled in the user's preference. */

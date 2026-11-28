@@ -13,7 +13,21 @@ Definitions (aligned with the Finance Report ledger, spec 2.1.10):
 - Net Income    = Gross Profit - Damage Loss - Expense (finance "net_result"),
                   only when visible.
 - Debts         = open remaining balances (all time).
-- Sales This Month / Today counts are calendar-based (UTC), independent of
+- Chart Debt    = customer AR only (Accounts Receivable). Each point is the                  reconstructed outstanding customer balance at the END of that
+                  day: debts issued by that day (linked Sale.sale_date), minus
+                  immutable debt payments effective by that day (reversal rows
+                  carry a negative amount, so they subtract from the day the
+                  reversal was posted), minus sale-return refunds effective by
+                  that day. Supplier AP is deliberately excluded. Limitation:
+                  invoice edits rewrite original_amount in place (no amount
+                  history), so past points use the current original_amount;
+                  return refunds that exceeded the open balance are clamped
+                  at zero rather than negative.
+- Chart Supplier Debt = supplier AP only (Accounts Payable), reconstructed the
+                  same way: debts issued by Stock In transaction date, minus
+                  SUPPLIER_DEBT_PAYMENT rows effective by that day (reversals
+                  net out), minus purchase-return debt reductions. Supplier
+                  return credits (money owed back to the buyer) are excluded.- Sales This Month / Today counts are calendar-based (UTC), independent of
                   the selected reporting period.
 - Pending Delivery Notes = notes not yet DELIVERED/CANCELLED (all time).
 """
@@ -29,16 +43,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import ValidationError
 from app.core.permissions import user_has_permission
 from app.modules.auth.models import User
-from app.modules.customers.models import Customer, CustomerDebt
-from app.modules.delivery.models import DeliveryNote
-from app.modules.pos.models import Sale, SaleItem, SaleReturn, SaleReturnItem
+from app.modules.setups.models import Customer, CustomerDebt, SupplierDebt
+from app.modules.stock.models import PurchaseReturn
+from app.modules.pos.models import Payment, Sale, SaleItem, SaleReturn, SaleReturnItem
 from app.modules.reports.service import ReportsService
 from app.modules.stock.models import (
     Product,
     StockBalance,
     StockMovement,
+    StockTransaction,
 )
-from app.modules.suppliers.models import SupplierDebt
 
 
 def _day_start(value: date) -> datetime:
@@ -55,6 +69,28 @@ def _usd(expression, currency_col, rate_col):
 
 def _today() -> date:
     return datetime.now(timezone.utc).date()
+
+
+def _balance_series(start: date, end: date, issued: dict, *deductions: dict) -> dict:
+    """Cumulative end-of-day balance from day-keyed events (shared by the AR
+    and AP reconstructions): `issued` raises the balance, every `deductions`
+    map lowers it. The walk starts from ALL events before the chart window and
+    the balance is clamped at zero (over-refunds must not plot negative debt)."""
+    event_days: set = set(issued)
+    for events in deductions:
+        event_days |= set(events)
+    running = Decimal("0")
+    for day in sorted(event_days):
+        if day >= start:
+            break
+        running += issued.get(day, Decimal("0")) - sum(events.get(day, Decimal("0")) for events in deductions)
+    balance: dict = {}
+    day = start
+    while day <= end:
+        running += issued.get(day, Decimal("0")) - sum(events.get(day, Decimal("0")) for events in deductions)
+        balance[day] = max(Decimal("0.00"), running)
+        day += timedelta(days=1)
+    return balance
 
 
 def resolve_period(*, period: str, start: date | None, end: date | None) -> tuple[date, date]:
@@ -100,21 +136,6 @@ class DashboardService:
         month_start = _day_start(_today().replace(day=1))
         amount, count = await self._sales_stats(month_start, _day_start(_today() + timedelta(days=1)))
         return count, amount
-
-    async def _pending_delivery_notes(self) -> int:
-        """Delivery notes not yet delivered or cancelled (all time)."""
-        result = await self.session.execute(
-            select(func.count(DeliveryNote.id)).where(
-                DeliveryNote.status.in_(
-                    [
-                        DeliveryNote.STATUS_DRAFT,
-                        DeliveryNote.STATUS_CONFIRMED,
-                        DeliveryNote.STATUS_OUT_FOR_DELIVERY,
-                    ]
-                )
-            )
-        )
-        return int(result.scalar_one())
 
     async def _ledger_totals(self, start_at: datetime, end_at: datetime) -> tuple[Decimal, Decimal]:
         """(income, expense) over the Finance Report ledger in the period.
@@ -195,9 +216,147 @@ class DashboardService:
 
     # ---------------------------------------------------------------- chart
 
+    async def _ar_day_events(self, end_at: datetime) -> tuple[dict, dict, dict]:
+        """Day-keyed event totals for historical customer-AR reconstruction.
+
+        Returns (issued, paid, refunded) maps of `date -> Decimal(USD)`.
+        - issued:   customer debts whose linked sale happened on that day
+                    (document date), at the debt's current original_amount.
+        - paid:     immutable Payment rows linked to a customer debt, on the
+                    day they took effect. Reversal rows carry a negative
+                    amount, so summing by day nets them out from the day the
+                    reversal was posted (no double counting).
+        - refunded: sale-return refund amounts on the day of the return.
+        """
+        issued_rows = await self.session.execute(
+            select(
+                func.date(Sale.sale_date).label("day"),
+                func.coalesce(func.sum(_usd(CustomerDebt.original_amount, CustomerDebt.currency, CustomerDebt.exchange_rate)), 0),
+            )
+            .select_from(CustomerDebt)
+            .join(Sale, Sale.id == CustomerDebt.sale_id)
+            .where(Sale.sale_date < end_at)
+            .group_by(func.date(Sale.sale_date))
+        )
+        paid_rows = await self.session.execute(
+            select(
+                func.date(Payment.created_at).label("day"),
+                func.coalesce(
+                    func.sum(
+                        _usd(
+                            Payment.amount,
+                            func.coalesce(Payment.currency, CustomerDebt.currency),
+                            func.coalesce(Payment.exchange_rate, CustomerDebt.exchange_rate),
+                        )
+                    ),
+                    0,
+                ),
+            )
+            .select_from(Payment)
+            .join(CustomerDebt, CustomerDebt.id == Payment.customer_debt_id)
+            .where(Payment.created_at < end_at)
+            .group_by(func.date(Payment.created_at))
+        )
+        refunded_rows = await self.session.execute(
+            select(
+                func.date(SaleReturn.return_date).label("day"),
+                func.coalesce(func.sum(_usd(SaleReturn.refund_amount, Sale.currency, Sale.exchange_rate)), 0),
+            )
+            .select_from(SaleReturn)
+            .join(Sale, Sale.id == SaleReturn.sale_id)
+            .where(SaleReturn.return_date < end_at)
+            .group_by(func.date(SaleReturn.return_date))
+        )
+        issued = {row.day: Decimal(row[1]) for row in issued_rows.all()}
+        paid = {row.day: Decimal(row[1]) for row in paid_rows.all()}
+        refunded = {row.day: Decimal(row[1]) for row in refunded_rows.all()}
+        return issued, paid, refunded
+
+    async def _ar_series(self, start: date, end: date) -> dict:
+        """End-of-day outstanding customer debt (AR only) for each chart day.
+
+        The running balance starts from ALL events before the chart window, so
+        every point reflects the historical balance — never the current one.
+        The balance is clamped at zero: return refunds that exceeded the open
+        balance (already paid invoices) would otherwise plot a negative AR."""
+        end_at = _day_start(end + timedelta(days=1))
+        issued, paid, refunded = await self._ar_day_events(end_at)
+        return _balance_series(start, end, issued, paid, refunded)
+
+    async def _ap_day_events(self, end_at: datetime) -> tuple[dict, dict, dict]:
+        """Day-keyed event totals for historical supplier-AP reconstruction.
+
+        Returns (issued, paid, reduced) maps of `date -> Decimal(USD)`.
+        - issued:  supplier debts whose linked Stock In happened on that day
+                   (document date), at the debt's current original_amount.
+        - paid:    SUPPLIER_DEBT_PAYMENT rows linked to a supplier debt on the
+                   day they took effect. Stock-in checkout tenders are recorded
+                   as this type too; reversal rows carry a negative amount, so
+                   summing by day nets them out from the day the reversal was
+                   posted. SUPPLIER_RETURN_CREDIT rows (money the supplier owes
+                   back, not a debt settlement) are excluded.
+        - reduced: purchase-return debt reductions on the day of the return.
+        """
+        issued_rows = await self.session.execute(
+            select(
+                func.date(StockTransaction.transaction_date).label("day"),
+                func.coalesce(func.sum(_usd(SupplierDebt.original_amount, SupplierDebt.currency, SupplierDebt.exchange_rate)), 0),
+            )
+            .select_from(SupplierDebt)
+            .join(StockTransaction, StockTransaction.id == SupplierDebt.stock_transaction_id)
+            .where(StockTransaction.transaction_date < end_at)
+            .group_by(func.date(StockTransaction.transaction_date))
+        )
+        paid_rows = await self.session.execute(
+            select(
+                func.date(Payment.created_at).label("day"),
+                func.coalesce(
+                    func.sum(
+                        _usd(
+                            Payment.amount,
+                            func.coalesce(Payment.currency, SupplierDebt.currency),
+                            func.coalesce(Payment.exchange_rate, SupplierDebt.exchange_rate),
+                        )
+                    ),
+                    0,
+                ),
+            )
+            .select_from(Payment)
+            .join(SupplierDebt, SupplierDebt.id == Payment.supplier_debt_id)
+            .where(
+                Payment.created_at < end_at,
+                Payment.payment_type == "SUPPLIER_DEBT_PAYMENT",
+            )
+            .group_by(func.date(Payment.created_at))
+        )
+        reduced_rows = await self.session.execute(
+            select(
+                func.date(PurchaseReturn.return_date).label("day"),
+                func.coalesce(func.sum(_usd(PurchaseReturn.debt_reduction, StockTransaction.currency, StockTransaction.exchange_rate)), 0),
+            )
+            .select_from(PurchaseReturn)
+            .join(StockTransaction, StockTransaction.id == PurchaseReturn.stock_transaction_id)
+            .where(PurchaseReturn.return_date < end_at)
+            .group_by(func.date(PurchaseReturn.return_date))
+        )
+        issued = {row.day: Decimal(row[1]) for row in issued_rows.all()}
+        paid = {row.day: Decimal(row[1]) for row in paid_rows.all()}
+        reduced = {row.day: Decimal(row[1]) for row in reduced_rows.all()}
+        return issued, paid, reduced
+
+    async def _ap_series(self, start: date, end: date) -> dict:
+        """End-of-day outstanding supplier debt (AP only) for each chart day.
+
+        Same reconstruction rules as _ar_series: never the current balance
+        echoed onto past dates; clamped at zero for safety."""
+        end_at = _day_start(end + timedelta(days=1))
+        issued, paid, reduced = await self._ap_day_events(end_at)
+        return _balance_series(start, end, issued, paid, reduced)
+
     async def _chart_series(self, start: date, end: date) -> list[dict]:
         """Per-day income/expense for the chart, on the Finance Report ledger
-        (cash basis) so each point reconciles with the period totals."""
+        (cash basis) so each point reconciles with the period totals, plus the
+        end-of-day outstanding customer debt (AR only, see _ar_series)."""
         start_at, end_at = _day_start(start), _day_start(end + timedelta(days=1))
         ledger = ReportsService(self.session).finance_ledger_stmt().subquery()
         ledger_rows = await self.session.execute(
@@ -223,6 +382,8 @@ class DashboardService:
             .group_by(func.date(Sale.sale_date))
         )
         counts = {row.day: int(row[1]) for row in count_rows.all()}
+        debt_balance = await self._ar_series(start, end)
+        supplier_debt_balance = await self._ap_series(start, end)
         series = []
         day = start
         while day <= end:
@@ -232,6 +393,8 @@ class DashboardService:
                     "sales_count": counts.get(day, 0),
                     "income": income.get(day, Decimal("0.00")),
                     "expense": expense.get(day, Decimal("0.00")),
+                    "debt": debt_balance.get(day, Decimal("0.00")),
+                    "supplier_debt": supplier_debt_balance.get(day, Decimal("0.00")),
                 }
             )
             day += timedelta(days=1)
@@ -395,7 +558,6 @@ class DashboardService:
                 "customer_debt": customer_debt,
                 "supplier_debt": supplier_debt,
                 "damage_loss": damage_loss,
-                "pending_delivery_notes_count": await self._pending_delivery_notes(),
             },
             "extras": {
                 "low_stock_count": low_stock,

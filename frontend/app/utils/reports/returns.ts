@@ -82,7 +82,7 @@ export function documentHasReturnableLines(doc: AppRecord | null | undefined): b
   return buildReturnLines(doc, 'sale').length > 0
 }
 
-/** One fixed original purchase line for Purchase Return mode. */
+/** One original purchase line for Purchase Return mode. */
 export type PurchaseReturnLineDraft = {
   lineId: string
   name: string

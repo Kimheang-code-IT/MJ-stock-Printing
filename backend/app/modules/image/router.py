@@ -1,10 +1,8 @@
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
-from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import envelope, get_current_user, get_db_session
+from app.api.deps import envelope, get_current_user, get_db_session, require_permission
 from app.core.exceptions import NotFoundError, ValidationError
 from app.modules.administration import get_setting_value
 from app.modules.auth.models import User
@@ -94,22 +92,20 @@ async def download_object(
     which cannot attach a bearer token (see docs/API.md §12)."""
     key = _safe_object_key(object_key)
     service = ImageStorageService.from_settings()
-    path = service.resolved_path(key)
     if not await service.object_exists(key):
         raise NotFoundError("Object not found")
+    return await service.download_response(key)
 
-    suffix = key.rsplit(".", 1)
-    content_type = _CONTENT_TYPE_BY_SUFFIX.get(
-        f".{suffix[-1].lower()}" if len(suffix) > 1 else "",
-        "application/octet-stream",
-    )
-    filename = key.rsplit("/", 1)[-1]
-    return FileResponse(
-        path,
-        media_type=content_type,
-        filename=filename,
-        headers={
-            "Content-Disposition": f"inline; filename*=UTF-8''{quote(filename)}",
-            "Cache-Control": "public, max-age=86400",
-        },
-    )
+
+@router.post("/delete")
+async def delete_object(
+    payload: dict,
+    actor: User = Depends(require_permission("product.update")),
+) -> dict:
+    """Delete an uploaded object (admin action; uploads happen through the
+    upload route, deletions stay permission-controlled and audited)."""
+
+    key = _safe_object_key(str(payload.get("object_key", "")))
+    service = ImageStorageService.from_settings()
+    existed = await service.delete_object(key)
+    return envelope({"deleted": existed, "objectName": key})

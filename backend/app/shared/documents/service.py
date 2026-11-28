@@ -18,11 +18,11 @@ DEFAULT_SEQUENCES: dict[str, str] = {
     "STOCK_IN": "STI",
     "STOCK_ADJUSTMENT": "STA",
     "STOCK_DAMAGE": "DMG",
-    "DELIVERY_NOTE": "DN",
     "CUSTOMER": "CUS",
     "SUPPLIER": "SUP",
     "CUSTOMER_DEBT_PAYMENT": "CDP",
     "SUPPLIER_DEBT_PAYMENT": "SDP",
+    "JOURNAL": "JV",
 }
 
 

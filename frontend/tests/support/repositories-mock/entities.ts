@@ -138,6 +138,8 @@ export function createMockStockQueryRepository(): StockQueryRepository {
       items: items.map(item => ({
         name: String(item.name ?? ''),
         quantity: Number(item.quantity ?? 0),
+        uomCode: item.uomCode ? String(item.uomCode) : undefined,
+        uomFactor: item.uomFactor != null ? Number(item.uomFactor) : undefined,
         unitPrice: Number(item.price ?? 0),
         discount: Number(item.discount ?? 0),
         total: Number(item.total ?? 0),
@@ -184,9 +186,6 @@ export function createMockStockQueryRepository(): StockQueryRepository {
             referenceId: isSale ? String(sale?.id ?? row.referenceId ?? '') : String(row.referenceId ?? row.id ?? ''),
             user: String(row.user ?? ''),
             note: String(row.note ?? ''),
-            // Batch traceability (spec: movements expose the lot the change hit).
-            batchNo: (row.batchNo ?? null) as string | null,
-            expiryDate: (row.expiryDate ?? null) as string | null,
             kind: historyKindOf(type) ?? 'stock_in',
           }
         })
@@ -316,6 +315,11 @@ export function createMockFinanceRepository(): FinanceRepository {
             .reduce((sum, row) => sum + Number(row.amount || 0), 0),
         ),
       }))
+      // The mock has no historical payment ledger; hold the current customer
+      // AR flat across the window (real backends reconstruct the balance).
+      const debtByDay = days.map(date => ({ date, amount: totals.customerDebt }))
+      // Same for supplier AP.
+      const supplierDebtByDay = days.map(date => ({ date, amount: totals.supplierDebt }))
       const salesThisMonth = db.collections.sales.filter(sale => dayKey(String(sale.date || sale.createdAt)) >= monthStart).length
       const salesThisMonthAmount = db.collections.sales
         .filter(sale => dayKey(String(sale.date || sale.createdAt)) >= monthStart)
@@ -323,7 +327,7 @@ export function createMockFinanceRepository(): FinanceRepository {
       const salesTodayAmount = db.collections.sales
         .filter(sale => dayKey(String(sale.date || sale.createdAt)) === today)
         .reduce((sum, sale) => sum + Number(sale.paidAmount || 0), 0)
-      // Damage/expiry loss valued at product cost price for the selected period.
+      // Damage loss valued at product cost price for the selected period.
       const costByProduct = new Map(db.collections.products.map(product => [String(product.id), Number(product.costPrice || 0)]))
       const movementLoss = (type: string) => round2(db.collections.stockMovements
         .filter(row => String(row.type) === type
@@ -331,9 +335,6 @@ export function createMockFinanceRepository(): FinanceRepository {
           && dayKey(String(row.date || row.createdAt || '')) <= end)
         .reduce((sum, row) => sum + Math.abs(Number(row.quantity || 0)) * (costByProduct.get(String(row.productId)) || 0), 0))
       const damageLoss = movementLoss('Damage')
-      const expiryLoss = movementLoss('Expiry')
-      const pendingDeliveryNotes = db.collections.deliveryNotes
-        .filter(note => !['Delivered', 'Cancelled'].includes(String(note.status || 'Draft'))).length
       return mockLatency({
         productsTotal: db.collections.products.length,
         lowStockCount: db.collections.products.filter(product => Number(product.quantity) <= 10).length,
@@ -343,18 +344,18 @@ export function createMockFinanceRepository(): FinanceRepository {
         salesThisMonth,
         salesThisMonthAmount: round2(salesThisMonthAmount),
         damageLoss,
-        expiryLoss,
-        pendingDeliveryNotes,
         income: totals.income,
         expense: totals.expense,
         grossProfit: totals.grossProfit,
-        // Same rule as the backend: net = gross profit - damage loss - expiry loss.
-        netIncome: round2(totals.grossProfit - damageLoss - expiryLoss),
+        // Same rule as the backend: net = gross profit - damage loss.
+        netIncome: round2(totals.grossProfit - damageLoss),
         customerDebt: totals.customerDebt,
         supplierDebt: totals.supplierDebt,
         salesByDay,
         incomeByDay,
         expenseByDay,
+        debtByDay,
+        supplierDebtByDay,
         startDate: start,
         endDate: end,
       })
@@ -484,12 +485,12 @@ export function createMockSearchRepository(): SearchRepository {
       }
       for (const customer of db.collections.customers) {
         if (match(customer.name) || match(customer.code) || match(customer.phone)) {
-          push('customers', 'customer', String(customer.name), `${customer.code} · ${customer.phone}`, `/setup/customers/${customer.id}`)
+          push('customers', 'customer', String(customer.name), `${customer.code} · ${customer.phone}`, `/master-data/customers/${customer.id}`)
         }
       }
       for (const supplier of db.collections.suppliers) {
         if (match(supplier.name) || match(supplier.code) || match(supplier.phone)) {
-          push('suppliers', 'supplier', String(supplier.name), `${supplier.code} · ${supplier.phone}`, `/setup/suppliers/${supplier.id}`)
+          push('suppliers', 'supplier', String(supplier.name), `${supplier.code} · ${supplier.phone}`, `/master-data/suppliers/${supplier.id}`)
         }
       }
       for (const sale of db.collections.sales) {
@@ -543,7 +544,7 @@ export function createMockPosRepository(): PosCommandRepository {
     quantity: number,
     reference: string,
     note: string,
-    extra: { unitCost?: number, batchNo?: string, expiryDate?: string, documentNo?: string } = {},
+    extra: { unitCost?: number, documentNo?: string } = {},
   ) {
     const db = useMockDb()
     // Running balance display columns.
@@ -567,8 +568,6 @@ export function createMockPosRepository(): PosCommandRepository {
       balanceBefore,
       balanceAfter: roundQty(balanceBefore + quantity),
       ...(extra.unitCost != null ? { unitCost: extra.unitCost } : {}),
-      ...(extra.batchNo ? { batchNo: extra.batchNo } : {}),
-      ...(extra.expiryDate ? { expiryDate: extra.expiryDate } : {}),
     } as AppRecord)
   }
 
@@ -589,6 +588,8 @@ export function createMockPosRepository(): PosCommandRepository {
       items: items.map(item => ({
         name: String(item.name ?? ''),
         quantity: Number(item.quantity ?? 0),
+        uomCode: item.uomCode ? String(item.uomCode) : undefined,
+        uomFactor: item.uomFactor != null ? Number(item.uomFactor) : undefined,
         unitPrice: Number(item.price ?? 0),
         discount: Number(item.discount ?? 0),
         total: Number(item.total ?? 0),
@@ -607,6 +608,23 @@ export function createMockPosRepository(): PosCommandRepository {
     async completeSale(input: PosCompleteSaleInput): Promise<AppRecord> {
       const db = useMockDb()
       const items = input.items.map((item) => {
+        // Manual SERVICE line: description + amount only (no product/stock).
+        if (item.productId == null) {
+          const description = String(item.description || '').trim()
+          if (!description) throw new Error('Service lines require a description')
+          const servicePrice = Number(item.unitPrice)
+          if (!Number.isFinite(servicePrice) || servicePrice <= 0) throw new Error('Service lines require an amount')
+          return {
+            id: createId('line'),
+            productId: null,
+            name: description,
+            quantity: 1,
+            price: servicePrice,
+            discountPercent: 0,
+            discount: 0,
+            total: round2(servicePrice),
+          }
+        }
         const product = db.collections.products.find(row => String(row.id) === String(item.productId))
         if (!product) throw new Error(`Unknown product: ${item.productId}`)
         const quantity = Number(item.quantity)
@@ -625,10 +643,9 @@ export function createMockPosRepository(): PosCommandRepository {
           productId: product.id,
           name: product.name,
           quantity,
-          // Batch allocation traceability (spec 12, internal only - FEFO
-          // handled invisibly by the backend; snapshot for Sale detail).
-          batchNo: 'FEFO',
-          expiryDate: null,
+          // Selected sale UOM snapshot for the invoice (display conversion).
+          uomCode: item.uomCode ? String(item.uomCode) : undefined,
+          uomFactor: item.uomFactor != null ? Number(item.uomFactor) : undefined,
           price,
           discountPercent,
           discount: lineDiscount,
@@ -767,6 +784,23 @@ export function createMockPosRepository(): PosCommandRepository {
       }
 
       const items = input.items.map((item) => {
+        // Manual SERVICE line: description + amount only (no product/stock).
+        if (item.productId == null) {
+          const description = String(item.description || '').trim()
+          if (!description) throw new Error('Service lines require a description')
+          const servicePrice = Number(item.unitPrice)
+          if (!Number.isFinite(servicePrice) || servicePrice <= 0) throw new Error('Service lines require an amount')
+          return {
+            id: createId('line'),
+            productId: null,
+            name: description,
+            quantity: 1,
+            price: servicePrice,
+            discountPercent: 0,
+            discount: 0,
+            total: round2(servicePrice),
+          }
+        }
         const product = db.collections.products.find(row => String(row.id) === String(item.productId))
         if (!product) throw new Error(`Unknown product: ${item.productId}`)
         const quantity = Number(item.quantity)
@@ -780,8 +814,9 @@ export function createMockPosRepository(): PosCommandRepository {
           productId: product.id,
           name: product.name,
           quantity,
-          batchNo: 'FEFO',
-          expiryDate: null,
+          // Selected sale UOM snapshot for the invoice (display conversion).
+          uomCode: item.uomCode ? String(item.uomCode) : undefined,
+          uomFactor: item.uomFactor != null ? Number(item.uomFactor) : undefined,
           price,
           discountPercent,
           discount: lineDiscount,
@@ -797,6 +832,7 @@ export function createMockPosRepository(): PosCommandRepository {
       const remaining = round2(total - paidNow)
 
       for (const item of items) {
+        if (item.productId == null) continue
         const product = db.collections.products.find(row => String(row.id) === String(item.productId))!
         product.quantity = roundQty(Number(product.quantity) - Number(item.quantity))
         applyMovement(String(product.id), String(product.name), 'Sale', -Number(item.quantity), String(sale.invoiceNo || sale.saleNo), 'POS sale (edited)')
@@ -875,10 +911,12 @@ export function createMockPosRepository(): PosCommandRepository {
           const discountAmount = Number(item.discount ?? item.discountAmount ?? 0)
           return {
             id: String(item.id || ''),
-            productId: String(item.productId || ''),
+            productId: item.productId != null ? String(item.productId) : null,
             name: String(item.name || ''),
             quantity,
             returnedQuantity: Number(item.returnedQuantity || 0),
+            uomCode: item.uomCode ? String(item.uomCode) : undefined,
+            uomFactor: item.uomFactor != null ? Number(item.uomFactor) : undefined,
             unitPrice,
             discountPercent: Number(item.discountPercent || 0),
             discountAmount,
@@ -901,7 +939,6 @@ export function createMockPosRepository(): PosCommandRepository {
         stock_in: { label: 'Stock In', sign: 1, docType: 'STOCK_IN', prefix: 'PIN' },
         adjustment: { label: 'Adjustment', sign: Math.sign(quantity) || 1, docType: 'ADJUSTMENT', prefix: 'ADJ' },
         damage: { label: 'Damage', sign: -1, docType: 'ADJUSTMENT', prefix: 'ADJ' },
-        expiry: { label: 'Expiry', sign: -1, docType: 'ADJUSTMENT', prefix: 'ADJ' },
       }
       const meta = typeByOp[input.type]
       if (!meta) throw new Error(`Unsupported stock operation: ${input.type}`)
@@ -916,11 +953,6 @@ export function createMockPosRepository(): PosCommandRepository {
       else if (String(product.status) === 'Low Stock') product.status = 'Active'
       applyMovement(String(product.id), String(product.name), movementLabel, signed, reference, input.note ?? '', {
         ...(baseUnitCost != null ? { unitCost: baseUnitCost } : {}),
-        // Batch traceability: stock-in receives into the named lot; damage /
-        // expiry drain that same lot (identity = product + batch_no).
-        ...(input.batchNo ? { batchNo: String(input.batchNo) } : {}),
-        ...(input.type === 'stock_in' && input.expiryDate ? { expiryDate: String(input.expiryDate) } : {}),
-        ...(input.type === 'expiry' && input.expiryDate ? { expiryDate: String(input.expiryDate) } : {}),
       })
       addAudit('STOCK', input.type, 'Product', String(product.code), reference)
       return mockLatency({
@@ -958,9 +990,6 @@ export function createMockPosRepository(): PosCommandRepository {
         else if (String(product.status) === 'Low Stock') product.status = 'Active'
         applyMovement(String(product.id), String(product.name), 'Stock In', baseQty, reference, input.note ?? '', {
           ...(baseUnitCost != null ? { unitCost: baseUnitCost } : {}),
-          // Batch traceability: the line receives into its named lot.
-          ...(line.batchNo ? { batchNo: String(line.batchNo) } : {}),
-          ...(line.expiryDate ? { expiryDate: String(line.expiryDate) } : {}),
         })
         total = round2(total + round2(quantity * (lineUnitCost ?? 0)))
         productNames.push(String(product.name))
@@ -1001,13 +1030,10 @@ export function createMockPosRepository(): PosCommandRepository {
         documentNo: reference,
         type: 'Stock In',
         products: productNames,
-        // Batch traceability (spec 17): items carry their lot + expiry.
         items: input.lines.map((line, i) => ({
           id: createId('pline'),
           productId: String(line.productId),
           name: productNames[i] ?? '',
-          batchNo: line.batchNo ?? null,
-          expiryDate: line.expiryDate ?? null,
           quantity: Number(line.quantity || 0),
           price: Number(line.unitCost ?? 0),
           total: round2(Number(line.quantity || 0) * Number(line.unitCost ?? 0)),
@@ -1063,16 +1089,12 @@ export function createMockPosRepository(): PosCommandRepository {
         product.quantity = roundQty(Number(product.quantity) + baseQty)
         applyMovement(String(product.id), String(product.name), 'Stock In', baseQty, String(purchase.purchaseNo || ''), input.note ?? '', {
           ...(line.unitCost != null ? { unitCost } : {}),
-          ...(line.batchNo ? { batchNo: String(line.batchNo) } : {}),
-          ...(line.expiryDate ? { expiryDate: String(line.expiryDate) } : {}),
         })
         subtotal = round2(subtotal + round2(quantity * unitCost))
         return {
           id: createId('pline'),
           productId: String(line.productId),
           name: String(product.name),
-          batchNo: line.batchNo ?? null,
-          expiryDate: line.expiryDate ?? null,
           quantity,
           price: unitCost,
           total: round2(quantity * unitCost),
@@ -1348,6 +1370,8 @@ export function createMockPosRepository(): PosCommandRepository {
         )),
         reason,
         user: 'You',
+        // Reverse Back needs the per-line effects (quantities + restock).
+        items: returnItems,
       } as AppRecord)
       return mockLatency({
         id: createId('srt'),
@@ -1358,6 +1382,56 @@ export function createMockPosRepository(): PosCommandRepository {
         items: returnItems,
         createdAt: nowIso(),
       } as AppRecord)
+    },
+
+    async reverseSaleReturn(input): Promise<AppRecord> {
+      const db = useMockDb()
+      const row = db.collections.saleReturns.find(r => String(r.id) === String(input.returnId))
+      if (!row) throw new Error(`Sale return ${input.returnId} not found`)
+      if (row.reversedAt) throw new Error('This sale return has already been reversed')
+      const reason = String(input.reason || '').trim()
+      if (!reason) throw new Error('Reversal reason is required')
+      const sale = db.collections.sales.find(r => String(r.id) === String(row.saleId))
+      if (!sale) throw new Error('The invoice behind this return no longer exists')
+      const saleItems = (Array.isArray(sale.items) ? sale.items : []) as AppRecord[]
+
+      const refund = round2(Number(row.refundAmount || 0))
+      // Undo the per-line effects: returned quantities go back and restocked
+      // goods leave stock again.
+      const applied = round2(Math.min(round2(Number(sale.remaining || 0)), refund))
+      for (const it of (Array.isArray(row.items) ? row.items : []) as AppRecord[]) {
+        const item = saleItems.find(r => String(r.id) === String(it.saleItemId))
+        if (!item) throw new Error('The returned sale line no longer exists')
+        item.returnedQuantity = roundQty(Math.max(0, Number(item.returnedQuantity || 0) - Number(it.quantity)))
+        if (it.restock) {
+          const product = db.collections.products.find(r => String(r.id) === String(it.productId))
+          if (product) {
+            product.quantity = roundQty(Math.max(0, Number(product.quantity || 0) - Number(it.quantity)))
+            if (Number(product.quantity) <= 10) product.status = 'Low Stock'
+          }
+          applyMovement(String(it.productId), String(it.name), 'Sale', -Number(it.quantity), String(sale.saleNo || ''), 'Return reversed')
+        }
+      }
+      sale.returnAmount = round2(Math.max(0, Number(sale.returnAmount || 0) - refund))
+      // Restore the customer debt the return had reduced.
+      if (applied > 0 && sale.customerId) {
+        const customer = db.collections.customers.find(r => String(r.id) === String(sale.customerId))
+        if (customer) customer.debtBalance = round2(Number(customer.debtBalance || 0) + applied)
+        for (const debt of db.collections.customerDebts) {
+          if (String(debt.saleId) !== String(sale.id)) continue
+          debt.remainingAmount = round2(Number(debt.remainingAmount || 0) + applied)
+          debt.originalAmount = round2(Number(debt.originalAmount || 0) + applied)
+          debt.status = Number(debt.remainingAmount) <= 0 ? 'PAID' : Number(debt.paidAmount) > 0 ? 'PARTIAL' : 'UNPAID'
+        }
+        sale.remaining = round2(Number(sale.remaining || 0) + applied)
+      }
+      sale.status = Number(sale.remaining || 0) > 0
+        ? (Number(sale.paidAmount || 0) > 0 ? 'Partial' : 'Unpaid')
+        : 'Paid'
+      row.reversedAt = nowIso()
+      row.reversalReason = reason
+      addAudit('SALE', 'return_reversed', 'Sale', String(sale.saleNo || ''), reason)
+      return mockLatency({ id: String(row.id), returnNo: row.returnNo, reversedAt: row.reversedAt } as AppRecord)
     },
 
     async returnPurchase(input): Promise<AppRecord> {
@@ -1440,10 +1514,11 @@ export function createMockPosRepository(): PosCommandRepository {
         supplier: String(purchase.supplier || ''),
         itemCount: returnItems.length,
         refundAmount: refund,
-        debtReduction: debtCut,
-        creditAmount: round2(refund - debtCut),
         reason,
         user: 'You',
+        // Reverse Back needs the per-line effects and the debt cut.
+        items: returnItems,
+        debtCut,
       } as AppRecord)
       return mockLatency({
         id: createId('prt'),
@@ -1454,6 +1529,53 @@ export function createMockPosRepository(): PosCommandRepository {
         items: returnItems,
         createdAt: nowIso(),
       } as AppRecord)
+    },
+
+    async reversePurchaseReturn(input): Promise<AppRecord> {
+      const db = useMockDb()
+      const row = db.collections.purchaseReturns.find(r => String(r.id) === String(input.returnId))
+      if (!row) throw new Error(`Purchase return ${input.returnId} not found`)
+      if (row.reversedAt) throw new Error('This purchase return has already been reversed')
+      const reason = String(input.reason || '').trim()
+      if (!reason) throw new Error('Reversal reason is required')
+      const purchase = db.collections.stockIns.find(r => String(r.id) === String(row.stockInId))
+      if (!purchase) throw new Error('The purchase behind this return no longer exists')
+      const purchaseItems = (Array.isArray(purchase.items) ? purchase.items : []) as AppRecord[]
+
+      const refund = round2(Number(row.refundAmount || 0))
+      const debtCut = round2(Number(row.debtCut || 0))
+      // Undo the per-line effects: quantities go back on the purchase and the
+      // goods come back into stock.
+      for (const it of (Array.isArray(row.items) ? row.items : []) as AppRecord[]) {
+        const item = purchaseItems.find(r => String(r.id) === String(it.stockItemId))
+        if (!item) throw new Error('The returned purchase line no longer exists')
+        item.returnedQuantity = roundQty(Math.max(0, Number(item.returnedQuantity || 0) - Number(it.quantity)))
+        const product = db.collections.products.find(r => String(r.id) === String(it.productId))
+        if (product) {
+          product.quantity = roundQty(Number(product.quantity || 0) + Number(it.quantity))
+          if (Number(product.quantity) > 10 && String(product.status) === 'Low Stock') product.status = 'Active'
+        }
+        applyMovement(String(it.productId), String(it.name), 'Stock In', Number(it.quantity), String(purchase.purchaseNo || ''), 'Return reversed')
+      }
+      purchase.returnAmount = round2(Math.max(0, Number(purchase.returnAmount || 0) - refund))
+      // Restore the supplier debt the return had reduced.
+      if (debtCut > 0) {
+        purchase.remaining = round2(Number(purchase.remaining || 0) + debtCut)
+        const supplier = purchase.supplierId
+          ? db.collections.suppliers.find(r => String(r.id) === String(purchase.supplierId))
+          : null
+        if (supplier) supplier.totalDebt = round2(Number(supplier.totalDebt || 0) + debtCut)
+        for (const debt of db.collections.supplierDebts) {
+          if (String(debt.stockTransactionId) !== String(purchase.id)) continue
+          debt.remainingAmount = round2(Number(debt.remainingAmount || 0) + debtCut)
+          debt.status = Number(debt.remainingAmount) <= 0 ? 'PAID' : Number(debt.paidAmount) > 0 ? 'PARTIAL' : 'UNPAID'
+        }
+      }
+      purchase.status = Number(purchase.remaining || 0) <= 0 ? 'Completed' : 'Partial'
+      row.reversedAt = nowIso()
+      row.reversalReason = reason
+      addAudit('STOCK', 'purchase_return_reversed', 'Stock In', String(purchase.purchaseNo || ''), reason)
+      return mockLatency({ id: String(row.id), returnNo: row.returnNo, reversedAt: row.reversedAt } as AppRecord)
     },
   }
 }

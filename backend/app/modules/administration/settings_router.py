@@ -19,11 +19,11 @@ router = APIRouter(prefix="/settings", tags=["settings"])
 
 
 async def _latest_backup_job(db: AsyncSession) -> dict | None:
-    from app.modules.backup.repository import BackupRepository
-    from app.modules.backup.service import job_to_dict
+    """Newest local backup file, in the legacy job-response shape."""
+    from app.modules.backup import service as backup_service
 
-    job = await BackupRepository(db).latest_job()
-    return job_to_dict(job) if job else None
+    backups = await backup_service.list_local_backups()
+    return backups[0] if backups else None
 
 
 def _telegram_status(result: dict) -> dict:

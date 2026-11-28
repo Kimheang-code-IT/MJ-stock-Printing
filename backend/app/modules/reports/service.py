@@ -6,6 +6,7 @@ tables; every metric must reconcile with the underlying movements/payments.
 
 from __future__ import annotations
 
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -15,8 +16,9 @@ from sqlalchemy.orm import aliased
 
 from app.core.exceptions import ValidationError
 from app.modules.auth.models import User
-from app.modules.customers.models import Customer, CustomerDebt
+from app.modules.setups.models import Customer, CustomerDebt
 from app.modules.pos.models import Payment, Sale, SaleItem, SaleReturn, SaleReturnItem
+from app.modules.pos.settlement import sale_settlement_expressions
 from app.modules.reports.models import Expense
 from app.modules.reports.schemas import ExpenseCreate
 from app.modules.stock.models import (
@@ -27,7 +29,7 @@ from app.modules.stock.models import (
     StockTransaction,
     StockTransactionItem,
 )
-from app.modules.suppliers.models import Supplier, SupplierDebt
+from app.modules.setups.models import Supplier, SupplierDebt
 from app.shared.audit.service import record_audit
 
 from app.shared.pagination.params import parse_date_range
@@ -74,6 +76,7 @@ class ReportsService:
     # ---------------------------------------------------------- sales report
 
     def _sales_query(self) -> select:
+        paid, remaining, status, method = sale_settlement_expressions()
         # Latest customer-debt due date for the sale (one debt row per sale).
         due_date = (
             select(CustomerDebt.due_date)
@@ -89,10 +92,12 @@ class ReportsService:
                 Sale.sale_date,
                 Sale.invoice_no,
                 Customer.name.label("customer_name"),
-                Product.name.label("product_name"),
-                Product.sku,
+                # Line snapshot (not the live product master): manual SERVICE
+                # lines have no product and carry the typed description.
                 SaleItem.id.label("sale_item_id"),
                 SaleItem.product_id.label("product_id"),
+                SaleItem.product_name.label("product_name"),
+                SaleItem.sku,
                 SaleItem.quantity,
                 SaleItem.unit_price,
                 SaleItem.line_total,
@@ -101,27 +106,30 @@ class ReportsService:
                 SaleItem.height,
                 SaleItem.width,
                 SaleItem.area_m2,
+                SaleItem.uom_code,
+                SaleItem.uom_factor,
                 User.full_name.label("cashier_name"),
-                Sale.debt_amount,
+                remaining.label("debt_amount"),
+                method.label("current_payment_method"),
                 # Document currency of the sale — reprints and grouped report
                 # rows must use the stored rate, never the shop's current one.
                 Sale.currency,
                 Sale.exchange_rate,
-                # Saved sale header (repeat per line) so the SPA shows the real
-                # checkout values instead of recomputing them.
+                # Original totals and current settlement repeat per item;
+                # later AR payments must not remain at checkout-only values.
                 Sale.subtotal.label("subtotal"),
                 Sale.delivery_price.label("delivery_price"),
                 Sale.grand_total.label("grand_total"),
-                Sale.paid_amount.label("paid_amount"),
-                Sale.payment_status.label("payment_status"),
+                paid.label("paid_amount"),
+                status.label("payment_status"),
                 Sale.note.label("note"),
                 due_date.label("due_date"),
             )
             .select_from(SaleItem)
             .join(Sale, Sale.id == SaleItem.sale_id)
-            .join(Product, Product.id == SaleItem.product_id)
             .join(Customer, Customer.id == Sale.customer_id)
             .join(User, User.id == Sale.cashier_id)
+            .outerjoin(Product, Product.id == SaleItem.product_id)
         )
 
     @staticmethod
@@ -157,6 +165,9 @@ class ReportsService:
             "height": row.height,
             "width": row.width,
             "area_m2": row.area_m2,
+            # Selected sale UOM snapshot (invoice display; NULL = base unit).
+            "uom_code": row.uom_code,
+            "uom_factor": row.uom_factor,
             "selling_price": Decimal(row.unit_price),
             "sales_amount": line_total,
             "return_amount": return_amount,
@@ -166,7 +177,7 @@ class ReportsService:
             "debt_amount": Decimal(row.debt_amount or 0),
             "cashier_name": row.cashier_name,
             "payment_method": payment_method,
-            # Saved sale header — grouped report rows show these directly.
+            # Original totals/current settlement — grouped rows take these once.
             "subtotal": Decimal(row.subtotal or 0),
             "delivery_price": Decimal(row.delivery_price or 0),
             "grand_total": Decimal(row.grand_total or 0),
@@ -206,6 +217,7 @@ class ReportsService:
         start_at, end_at = _range(start, end)
 
         def apply_filters(target):
+            _, remaining, _, current_method = sale_settlement_expressions()
             target = target.where(Sale.sale_date >= start_at, Sale.sale_date < end_at)
             if q:
                 target = target.where(Sale.invoice_no.ilike(f"%{q.strip()}%"))
@@ -218,17 +230,11 @@ class ReportsService:
             if cashier_id is not None:
                 target = target.where(Sale.cashier_id == cashier_id)
             if payment_method == "CUSTOMER_DEBT":
-                target = target.where(Sale.debt_amount > 0)
+                target = target.where(remaining > 0)
             elif payment_method in ("CASH", "BANK_QR"):
                 # Fully tendered sales only: exclude debt sales whose deposit
                 # was also paid in this method.
-                target = target.where(Sale.debt_amount == 0).where(
-                    Sale.id.in_(
-                        select(Payment.sale_id).where(
-                            Payment.payment_type == "SALE_PAYMENT", Payment.payment_method == payment_method
-                        )
-                    )
-                )
+                target = target.where(remaining == 0, current_method == payment_method)
             return target
 
         stmt = apply_filters(self._sales_query())
@@ -236,7 +242,7 @@ class ReportsService:
             select(func.count())
             .select_from(SaleItem)
             .join(Sale, Sale.id == SaleItem.sale_id)
-            .join(Product, Product.id == SaleItem.product_id)
+            .outerjoin(Product, Product.id == SaleItem.product_id)
         )
         total = (await self.session.execute(count_stmt)).scalar_one()
 
@@ -258,7 +264,7 @@ class ReportsService:
             if Decimal(row.debt_amount) > 0:
                 method = "CUSTOMER_DEBT"
             else:
-                method = methods.get(row.id, "UNPAID")
+                method = row.current_payment_method or methods.get(row.id, "UNPAID")
             data.append(self._sales_row(row, method))
         return data, int(total)
 
@@ -288,8 +294,10 @@ class ReportsService:
                 StockTransaction.id,
                 StockTransaction.document_no,
                 StockTransaction.transaction_date,
+                StockTransaction.supplier_id,
                 Supplier.name.label("supplier_name"),
-                Product.name.label("product_name"),
+                # Service rows carry no product — the line description stands in.
+                func.coalesce(Product.name, StockTransactionItem.description).label("product_name"),
                 Product.sku,
                 StockTransactionItem.id.label("stock_transaction_item_id"),
                 StockTransactionItem.product_id.label("product_id"),
@@ -300,7 +308,10 @@ class ReportsService:
                 StockTransactionItem.height,
                 StockTransactionItem.width,
                 StockTransactionItem.area_m2,
-                StockTransaction.status,
+                StockTransaction.status.label("document_status"),
+                StockTransaction.cancel_reason,
+                StockTransaction.draft_paid_amount,
+                StockTransaction.draft_payment_method,
                 StockTransaction.currency,
                 StockTransaction.exchange_rate,
                 StockTransaction.note,
@@ -309,7 +320,7 @@ class ReportsService:
             )
             .select_from(StockTransactionItem)
             .join(StockTransaction, StockTransaction.id == StockTransactionItem.stock_transaction_id)
-            .join(Product, Product.id == StockTransactionItem.product_id)
+            .join(Product, Product.id == StockTransactionItem.product_id, isouter=True)
             .join(Supplier, Supplier.id == StockTransaction.supplier_id, isouter=True)
             .where(StockTransaction.transaction_type == "STOCK_IN")
         )
@@ -325,14 +336,19 @@ class ReportsService:
         end: date | None,
         page: int,
         limit: int,
+        transaction_id: uuid.UUID | None = None,
     ) -> tuple[list[dict], int]:
         start_at, end_at = _range(start, end)
 
         def apply_filters(target):
-            target = target.where(
-                StockTransaction.transaction_date >= start_at,
-                StockTransaction.transaction_date < end_at,
-            )
+            if transaction_id is not None:
+                # Exact document navigation must also resolve older purchases.
+                target = target.where(StockTransaction.id == transaction_id)
+            else:
+                target = target.where(
+                    StockTransaction.transaction_date >= start_at,
+                    StockTransaction.transaction_date < end_at,
+                )
             if q:
                 target = target.where(StockTransaction.document_no.ilike(f"%{q.strip()}%"))
             if supplier_id is not None:
@@ -381,6 +397,7 @@ class ReportsService:
                     "document_no": row.document_no,
                     "transaction_date": row.transaction_date,
                     "supplier_name": row.supplier_name,
+                    "supplier_id": row.supplier_id,
                     "product_name": row.product_name,
                     "sku": row.sku,
                     "quantity": quantity,
@@ -392,9 +409,37 @@ class ReportsService:
                     "area_m2": row.area_m2,
                     "cost_price": unit_cost,
                     "total_cost": Decimal(row.line_total),
-                    "paid_amount": Decimal(row.line_total) - remaining if debt else Decimal(row.line_total),
-                    "remaining_debt": remaining,
-                    "status": debt.status if debt else "PAID",
+                    # Draft lifecycle (docs/04): a DRAFT/CANCELLED purchase has
+                    # no stock, no payment and no AP — never paid on paper.
+                    "paid_amount": (
+                        Decimal("0.00")
+                        if row.document_status in ("DRAFT", "CANCELLED")
+                        else (Decimal(row.line_total) - remaining if debt else Decimal(row.line_total))
+                    ),
+                    "remaining_debt": (
+                        Decimal("0.00")
+                        if row.document_status in ("DRAFT", "CANCELLED")
+                        else remaining
+                    ),
+                    "status": (
+                        row.document_status
+                        if row.document_status in ("DRAFT", "CANCELLED")
+                        else (debt.status if debt else "PAID")
+                    ),
+                    "document_status": row.document_status,
+                    "cancel_reason": row.cancel_reason,
+                    # Draft intent (docs/04 §draft UI): the planned payment is
+                    # shown separately; nothing is posted until confirmation.
+                    "draft_paid_amount": (
+                        row.draft_paid_amount
+                        if row.document_status == "DRAFT"
+                        else None
+                    ),
+                    "draft_payment_method": (
+                        row.draft_payment_method
+                        if row.document_status == "DRAFT"
+                        else None
+                    ),
                     "currency": row.currency,
                     "exchange_rate": row.exchange_rate,
                     # Header fields the purchase Edit form reloads (repeated
@@ -471,6 +516,7 @@ class ReportsService:
         data = [
             {
                 "debt_id": debt.id,
+                "sale_id": debt.sale_id,
                 "customer_id": debt.customer_id,
                 "customer_name": name,
                 "customer_code": code,
@@ -592,6 +638,11 @@ class ReportsService:
 
     async def finance_report(self, *, start: date | None, end: date | None) -> dict:
         start_at, end_at = _range(start, end)
+        if start is None and end is None:
+            # No period selected (frontend date picker cleared): report
+            # everything instead of _range's last-30-days fallback.
+            start_at = _day_start(date(2000, 1, 1))
+            end_at = _day_start(datetime.now(timezone.utc).date() + timedelta(days=1))
         period_start = start_at.date()
         period_end = end_at.date() - timedelta(days=1)
 
@@ -605,7 +656,9 @@ class ReportsService:
             .select_from(SaleReturn)
             .join(Sale, Sale.id == SaleReturn.sale_id)
             .where(
-                SaleReturn.return_date >= start_at, SaleReturn.return_date < end_at
+                SaleReturn.return_date >= start_at, SaleReturn.return_date < end_at,
+                # Reversed-back returns never happened financially.
+                SaleReturn.reversed_at.is_(None),
             )
         )
         purchase_total = await self.session.execute(
@@ -687,6 +740,8 @@ class ReportsService:
                 SaleReturnItem.restock.is_(True),
                 SaleReturn.return_date >= start_at,
                 SaleReturn.return_date < end_at,
+                # Reversed-back returns never happened (stock was taken out again).
+                SaleReturn.reversed_at.is_(None),
             )
         )
 
@@ -843,6 +898,11 @@ class ReportsService:
     ) -> tuple[list[dict], int]:
         """Combined income + expense ledger table with date/type/search filters."""
         start_at, end_at = _range(start, end)
+        if start is None and end is None:
+            # No period selected (frontend date picker cleared): report
+            # everything instead of _range's last-30-days fallback.
+            start_at = _day_start(date(2000, 1, 1))
+            end_at = _day_start(datetime.now(timezone.utc).date() + timedelta(days=1))
         union = self.finance_ledger_stmt().subquery()
 
         # Accept INCOME|EXPENSE and lowercase variants.
@@ -890,6 +950,11 @@ class ReportsService:
 
     async def create_expense(self, *, payload: ExpenseCreate, actor: User) -> Expense:
         """Record one operating expense (Finance Report only) with audit."""
+        from app.modules.accounting.service import assert_period_open
+
+        await assert_period_open(
+            self.session, on_date=payload.date, entity="Expense"
+        )
         amount = payload.amount.quantize(Q2)
         if amount <= 0:
             raise ValidationError("Expense amount must be greater than zero")
@@ -980,6 +1045,8 @@ class ReportsService:
                     SaleReturn.return_date,
                     SaleReturn.refund_amount,
                     SaleReturn.reason,
+                    SaleReturn.reversed_at,
+                    SaleReturn.reversal_reason,
                     Sale.invoice_no.label("sale_no"),
                     Customer.name.label("customer_name"),
                     User.full_name.label("user_name"),
@@ -1021,6 +1088,8 @@ class ReportsService:
                 "restocked_quantity": Decimal(row.restocked_quantity or 0),
                 "reason": row.reason,
                 "user_name": row.user_name,
+                "reversed_at": row.reversed_at,
+                "reversal_reason": row.reversal_reason,
             }
             for row in rows.all()
         ]
@@ -1076,6 +1145,8 @@ class ReportsService:
                     PurchaseReturn.debt_reduction,
                     PurchaseReturn.credit_amount,
                     PurchaseReturn.reason,
+                    PurchaseReturn.reversed_at,
+                    PurchaseReturn.reversal_reason,
                     StockTransaction.document_no,
                     Supplier.name.label("supplier_name"),
                     User.full_name.label("user_name"),
@@ -1119,6 +1190,126 @@ class ReportsService:
                 "debt_reduction": Decimal(row.debt_reduction),
                 "credit_amount": Decimal(row.credit_amount),
                 "reason": row.reason,
+                "user_name": row.user_name,
+                "reversed_at": row.reversed_at,
+                "reversal_reason": row.reversal_reason,
+            }
+            for row in rows.all()
+        ]
+        return data, total
+
+    async def payments_ledger(
+        self,
+        *,
+        q: str | None,
+        start: date | None,
+        end: date | None,
+        payment_type: str | None,
+        payment_method: str | None,
+        currency: str | None,
+        customer_id: uuid.UUID | None,
+        supplier_id: uuid.UUID | None,
+        page: int,
+        limit: int,
+    ) -> tuple[list[dict], int]:
+        """Finance → Payments ledger (spec §5): one row per immutable payment
+        tender — sale payments, customer/supplier debt payments, sale-return
+        refunds and supplier-return credits. Read-only; no second ledger."""
+        start_at, end_at = _range(start, end)
+
+        def apply_filters(target):
+            target = target.where(Payment.created_at >= start_at, Payment.created_at < end_at)
+            if q:
+                term = f"%{q.strip()}%"
+                target = target.where(
+                    or_(
+                        Payment.payment_no.ilike(term),
+                        Payment.reference_no.ilike(term),
+                        Sale.invoice_no.ilike(term),
+                        Customer.name.ilike(term),
+                        Supplier.name.ilike(term),
+                    )
+                )
+            if payment_type:
+                target = target.where(Payment.payment_type == payment_type.strip().upper())
+            if payment_method:
+                target = target.where(Payment.payment_method == payment_method.strip().upper())
+            if currency:
+                target = target.where(Payment.currency == currency.strip().upper())
+            if customer_id is not None:
+                target = target.where(Payment.customer_id == customer_id)
+            if supplier_id is not None:
+                target = target.where(Payment.supplier_id == supplier_id)
+            return target
+
+        def base_query():
+            return (
+                select(
+                    Payment.id,
+                    Payment.payment_no,
+                    Payment.created_at,
+                    Payment.payment_type,
+                    Payment.payment_method,
+                    Payment.amount,
+                    Payment.currency,
+                    Payment.exchange_rate,
+                    Payment.document_currency,
+                    Payment.tendered_currency,
+                    Payment.tendered_amount,
+                    Payment.reversal_of_id,
+                    Payment.reversed_at,
+                    Payment.reversal_reason,
+                    Payment.reference_no,
+                    Payment.note,
+                    Customer.name.label("customer_name"),
+                    Supplier.name.label("supplier_name"),
+                    Sale.invoice_no.label("sale_invoice_no"),
+                    User.full_name.label("user_name"),
+                )
+                .select_from(Payment)
+                .join(Customer, Customer.id == Payment.customer_id, isouter=True)
+                .join(Supplier, Supplier.id == Payment.supplier_id, isouter=True)
+                .join(Sale, Sale.id == Payment.sale_id, isouter=True)
+                .join(User, User.id == Payment.created_by, isouter=True)
+            )
+
+        stmt = apply_filters(base_query())
+        count_stmt = apply_filters(
+            select(func.count())
+            .select_from(Payment)
+            .join(Customer, Customer.id == Payment.customer_id, isouter=True)
+            .join(Supplier, Supplier.id == Payment.supplier_id, isouter=True)
+            .join(Sale, Sale.id == Payment.sale_id, isouter=True)
+        )
+        total = (await self.session.execute(count_stmt)).scalar_one()
+        rows = await self.session.execute(
+            stmt.order_by(Payment.created_at.desc(), Payment.payment_no)
+            .offset((page - 1) * limit)
+            .limit(limit)
+        )
+        data = [
+            {
+                "id": row.id,
+                "payment_no": row.payment_no,
+                "payment_date": row.created_at,
+                "payment_type": row.payment_type,
+                "payment_method": row.payment_method,
+                "amount": Decimal(row.amount),
+                "currency": row.currency,
+                "exchange_rate": Decimal(row.exchange_rate) if row.exchange_rate is not None else None,
+                "document_currency": row.document_currency,
+                "tendered_currency": row.tendered_currency,
+                "tendered_amount": (
+                    Decimal(row.tendered_amount) if row.tendered_amount is not None else None
+                ),
+                "reversal_of_id": row.reversal_of_id,
+                "reversed_at": row.reversed_at,
+                "reversal_reason": row.reversal_reason,
+                "reference_no": row.reference_no,
+                "customer_name": row.customer_name,
+                "supplier_name": row.supplier_name,
+                "sale_invoice_no": row.sale_invoice_no,
+                "note": row.note,
                 "user_name": row.user_name,
             }
             for row in rows.all()

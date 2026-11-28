@@ -421,6 +421,36 @@ async def test_finance_records_supplier_payments_as_expense(client, finance_base
 
 
 @pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_finance_entries_without_dates_report_everything(client):
+    """No period selected (frontend date picker cleared) → the report shows
+    ALL entries, not just _range's last-30-days fallback window."""
+    headers = await admin_headers(client)
+    old_date = (_today() - timedelta(days=400)).isoformat()
+    response = await client.post(
+        "/api/v1/reports/finance/expenses",
+        json=_payload(amount="77.00", date=old_date, description="Old no-date entry"),
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+
+    rows = (await client.get("/api/v1/reports/finance/entries?q=Old no-date entry", headers=headers)).json()["data"]
+    matches = [row for row in rows if row.get("description") == "Old no-date entry"]
+    assert matches, "an entry outside the 30-day window must appear when no period is selected"
+
+    # Explicitly narrowed dates still filter normally.
+    yesterday = (_today() - timedelta(days=1)).isoformat()
+    today = _today().isoformat()
+    rows = (
+        await client.get(
+            f"/api/v1/reports/finance/entries?startDate={yesterday}&endDate={today}",
+            headers=headers,
+        )
+    ).json()["data"]
+    assert all(str(row.get("date", ""))[:10] >= yesterday for row in rows)
+
+
+@pytest.mark.asyncio
 async def test_expense_create_requires_expense_create_permission(client, finance_only_headers):
     """report.finance alone can read but NOT create expenses."""
     response = await client.post(

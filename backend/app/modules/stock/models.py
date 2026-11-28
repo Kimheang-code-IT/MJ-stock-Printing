@@ -1,10 +1,13 @@
 """Product and stock balance models — spec section 4.2."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    CheckConstraint as sa_check_constraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -17,6 +20,9 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+
+if TYPE_CHECKING:
+    from app.modules.setups.models import ProductUomPrice
 
 
 class Product(Base):
@@ -44,6 +50,17 @@ class Product(Base):
     supplier_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True
     )
+    # Product UOM setup (spec 2.1.3): the base unit stock is stored in, plus the
+    # optional default purchase / sale units users pick on documents.
+    base_uom_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("units_of_measure.id", ondelete="RESTRICT"), nullable=True
+    )
+    purchase_uom_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("units_of_measure.id", ondelete="RESTRICT"), nullable=True
+    )
+    sale_uom_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("units_of_measure.id", ondelete="RESTRICT"), nullable=True
+    )
     cost_price: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=Decimal("0.00"))
     selling_price: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     minimum_stock: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, default=Decimal("0"))
@@ -60,6 +77,16 @@ class Product(Base):
     category_ref = relationship("Category", lazy="selectin")
     brand_ref = relationship("Brand", lazy="selectin")
     supplier_ref = relationship("Supplier", lazy="selectin")
+    base_uom_ref = relationship("UnitOfMeasure", foreign_keys=[base_uom_id], lazy="selectin")
+    purchase_uom_ref = relationship("UnitOfMeasure", foreign_keys=[purchase_uom_id], lazy="selectin")
+    sale_uom_ref = relationship("UnitOfMeasure", foreign_keys=[sale_uom_id], lazy="selectin")
+    uom_prices: Mapped[list["ProductUomPrice"]] = relationship(
+        "ProductUomPrice",
+        back_populates="product_ref",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="ProductUomPrice.created_at",
+    )
     balance: Mapped["StockBalance | None"] = relationship(
         back_populates="product_ref", uselist=False, lazy="selectin", cascade="all, delete-orphan"
     )
@@ -86,7 +113,10 @@ class StockTransaction(Base):
     """Header for stock in / adjustment / damage / expire operations."""
 
     __tablename__ = "stock_transactions"
-    __table_args__ = (Index("ix_stock_transactions_created_at", "transaction_date"),)
+    __table_args__ = (
+        Index("ix_stock_transactions_created_at", "transaction_date"),
+        sa_check_constraint("tax_amount >= 0", name="ck_stock_transactions_tax_nonnegative"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     document_no: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
@@ -109,6 +139,23 @@ class StockTransaction(Base):
         Numeric(18, 6), nullable=False, default=Decimal("1"), server_default="1"
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="CONFIRMED")
+    # Draft lifecycle evidence (docs/04). A DRAFT has no stock movement, no
+    # payment row and no supplier debt; only CONFIRMED documents post.
+    cancel_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cancelled_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Intended payment captured while the purchase is still a DRAFT. It is
+    # NOT money until confirmation posts the payment row.
+    draft_paid_amount: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), nullable=False, default=Decimal("0.00"), server_default="0.00"
+    )
+    draft_payment_method: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    # Client-generated retry key for purchase confirmation: a repeated
+    # POST /stock/in with the same key returns the original document instead
+    # of double-receiving stock (spec §4.3 purchase lifecycle).
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
     created_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
@@ -134,7 +181,8 @@ class PurchaseReturn(Base):
 
     __tablename__ = "purchase_returns"
     __table_args__ = (Index("ix_purchase_returns_stock_transaction_id", "stock_transaction_id"),
-                      Index("ix_purchase_returns_supplier_id", "supplier_id"),)
+                      Index("ix_purchase_returns_supplier_id", "supplier_id"),
+                      sa_check_constraint("refund_amount >= 0", name="ck_purchase_returns_refund_nonnegative"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     return_no: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
@@ -156,6 +204,11 @@ class PurchaseReturn(Base):
     created_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
+    # Reversal ("Reverse Back"): the return stays in history; these columns
+    # mark who/when/why it was undone.
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reversed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    reversal_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -197,9 +250,12 @@ class StockTransactionItem(Base):
     stock_transaction_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("stock_transactions.id", ondelete="CASCADE"), nullable=False
     )
-    product_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=False
+    # NULL product_id marks a manual SERVICE row (description + amount only —
+    # no stock movement, excluded from returns).
+    product_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=True
     )
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     unit_cost: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     # Sold-by-area purchase line: Height x Width (metres) become the received
@@ -249,3 +305,8 @@ class StockMovement(Base):
     )
 
     product_ref: Mapped[Product] = relationship(lazy="selectin")
+
+
+# Register the UOM tables with the shared metadata whenever stock models load
+# (Product references units_of_measure / ProductUomPrice).
+import app.modules.setups.models  # noqa: E402,F401  isort:skip

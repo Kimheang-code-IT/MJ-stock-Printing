@@ -33,7 +33,7 @@ export function useMenu() {
     watch(isNarrow, applyAutoCollapse)
   })
 
-  const pageLink = (label: string, to: string): NavigationMenuItem => ({ label, to, exact: true, class: 'text-sm gap-2', onSelect: close })
+  const pageLink = (label: string, to: string, icon?: string): NavigationMenuItem => ({ label, to, icon, exact: true, class: 'text-sm gap-2', onSelect: close })
 
   const auth = useAuthStore()
 
@@ -64,32 +64,35 @@ export function useMenu() {
   })
 
   const links = computed<NavigationMenuItem[][]>(() => {
+    // Approved navigation (docs/01): Dashboard, POS, Inventory, Sales Report,
+    // Purchase Report, FINANCE group (non-clickable heading), Master Data and
+    // Administration groups. Standalone return/new-purchase/debt pages are
+    // row actions or returns contexts, never sidebar entries.
     const tree: NavigationMenuItem[] = [
       { label: t('app.nav.dashboard'), icon: 'i-lucide-layout-dashboard', to: '/', exact: true, class: 'text-sm gap-2', onSelect: close },
       { label: t('app.nav.pos'), icon: 'i-lucide-store', to: '/pos', class: 'text-sm gap-2', onSelect: close },
-      { label: t('app.nav.deliveryNotes'), icon: 'i-lucide-package-check', to: '/delivery-notes', class: 'text-sm gap-2', onSelect: close },
-      group('stock', t('app.nav.stock'), 'i-lucide-package', [
-        pageLink(t('app.stock.tabProducts'), '/stock/products'),
-        pageLink(t('app.stock.tabMovements'), '/stock/movements'),
+      pageLink(t('app.nav.inventory'), '/inventory', 'i-lucide-package'),
+      pageLink(t('app.pages.salesReport'), '/reports/sales', 'i-lucide-chart-column'),
+      pageLink(t('app.pages.purchaseReport'), '/reports/purchases', 'i-lucide-file-text'),
+      group('finance', t('app.nav.finance'), 'i-lucide-wallet', [
+        pageLink(t('app.finance.payments'), '/finance/payments'),
+        pageLink(t('app.finance.receivables'), '/finance/receivables'),
+        pageLink(t('app.finance.payables'), '/finance/payables'),
+        pageLink(t('app.finance.reports'), '/finance/reports'),
+        pageLink(t('app.finance.periods'), '/finance/periods'),
       ]),
-      group('setup', t('app.nav.setup'), 'i-lucide-settings-2', [
-        pageLink(t('app.nav.categories'), '/setup/categories'),
-        pageLink(t('app.nav.brands'), '/setup/brands'),
-        pageLink(t('app.nav.suppliers'), '/setup/suppliers'),
-        pageLink(t('app.nav.customers'), '/setup/customers'),
-      ]),
-      group('reports', t('app.nav.reports'), 'i-lucide-bar-chart-3', [
-        pageLink(t('app.pages.salesReport'), '/reports/sales'),
-        pageLink(t('app.pages.purchaseReport'), '/reports/purchases'),
-        pageLink(t('app.pages.customerDebtReport'), '/reports/customer-debts'),
-        pageLink(t('app.pages.supplierDebtReport'), '/reports/supplier-debts'),
-        pageLink(t('app.pages.financeReport'), '/reports/finance'),
+      group('master-data', t('app.nav.masterData'), 'i-lucide-database', [
+        pageLink(t('app.nav.categories'), '/master-data/categories'),
+        pageLink(t('app.nav.brands'), '/master-data/brands'),
+        pageLink(t('app.nav.uoms'), '/master-data/uoms'),
+        pageLink(t('app.nav.customers'), '/master-data/customers'),
+        pageLink(t('app.nav.suppliers'), '/master-data/suppliers'),
       ]),
       group('administration', t('app.nav.administration'), 'i-lucide-shield-check', [
         pageLink(t('app.pages.users'), '/administration/users'),
         pageLink(t('app.pages.roles'), '/administration/roles'),
-        pageLink(t('app.pages.documentSequences'), '/administration/document-sequences'),
         pageLink(t('app.pages.auditLogs'), '/administration/audit-logs'),
+        pageLink(t('app.pages.documentSequences'), '/administration/document-sequences'),
         pageLink(t('app.pages.settings'), '/administration/settings'),
       ]),
     ]

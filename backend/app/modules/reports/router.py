@@ -18,6 +18,7 @@ from app.modules.reports.schemas import (
     ExpenseOut,
     FinanceEntryRow,
     FinanceReportOut,
+    PaymentLedgerRow,
     PurchaseReportRow,
     PurchaseReturnRow,
     SalesReportRow,
@@ -27,6 +28,38 @@ from app.modules.reports.schemas import (
 from app.modules.reports.service import EXPORT_ROW_LIMIT, ReportsService
 
 router = APIRouter(prefix="/reports", tags=["reports"])
+
+
+@router.get("/payments")
+async def payments_ledger(
+    params: ListParams = Depends(list_params),
+    payment_type: str | None = Query(default=None, max_length=40),
+    payment_method: str | None = Query(default=None, max_length=30),
+    currency: str | None = Query(default=None, pattern="^(USD|KHR)$"),
+    customer_id: UUID | None = Query(default=None),
+    supplier_id: UUID | None = Query(default=None),
+    db: AsyncSession = Depends(get_db_session),
+    actor: User = Depends(require_permission("report.finance")),
+) -> dict:
+    """Finance → Payments ledger: every immutable payment tender in one
+    read-only list (sale payments, debt payments, refunds, credits)."""
+    service = ReportsService(db)
+    rows, total = await service.payments_ledger(
+        q=params.q,
+        start=params.start_date,
+        end=params.end_date,
+        payment_type=payment_type,
+        payment_method=payment_method,
+        currency=currency,
+        customer_id=customer_id,
+        supplier_id=supplier_id,
+        page=params.page,
+        limit=params.limit,
+    )
+    return envelope(
+        [PaymentLedgerRow.model_validate(row) for row in rows],
+        {"page": params.page, "limit": params.limit, "total": total},
+    )
 
 
 @router.get("/sales")
@@ -68,6 +101,7 @@ async def purchase_report(
     supplier_id: UUID | None = Query(default=None),
     product_id: UUID | None = Query(default=None),
     status: str | None = Query(default=None),
+    transaction_id: UUID | None = Query(default=None),
     db: AsyncSession = Depends(get_db_session),
     actor: User = Depends(require_permission("report.purchase")),
 ) -> dict:
@@ -77,6 +111,7 @@ async def purchase_report(
         supplier_id=supplier_id,
         product_id=product_id,
         status=status,
+        transaction_id=transaction_id,
         start=params.start_date,
         end=params.end_date,
         page=params.page,

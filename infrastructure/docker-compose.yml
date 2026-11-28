@@ -1,9 +1,11 @@
-# MJ Stock & POS Management System — single lean Compose stack.
+# MJ Stock & POS Management System - single lean Compose stack.
 #
-# Services: mj-stock-management-db, mj-stock-management-redis, mj-stock-management-api,
-# mj-stock-management-frontend, mj-stock-management-telegram-bot. Nothing else.
-# No RabbitMQ and no Celery workers: every scheduled job (daily
-# summary) runs inside the API process, and Telegram delivery is in-process.
+# Services (exactly FOUR): mj-stock-management-db, mj-stock-management-redis,
+# mj-stock-management-api, mj-stock-management-frontend. Nothing else.
+# File storage and backups are LOCAL bind mounts on the host (no MinIO, no
+# object-storage server). No RabbitMQ, no Celery workers and no standalone
+# Telegram bot container: every scheduled job (daily summary, backups) runs
+# inside the API process, and Telegram delivery is in-process.
 #
 # All infrastructure lives in this `infrastructure/` folder. Every command is
 # meant to run **from here** (this directory), where `.env` also lives:
@@ -26,6 +28,14 @@
 # Backend tests (python -m pytest backend/tests) use the host-loopback,
 # 127.0.0.1-published dev ports below: PostgreSQL 55432 and Redis 56379
 # (see backend/tests/conftest.py).
+#
+# Host data folders (files + backups survive container rebuilds) — relative
+# to the repository root (this file lives in `infrastructure/`):
+#   ${DATA_DIR:-..}/data/uploads   -> /srv/data/uploads   (images, documents)
+#   ${DATA_DIR:-..}/data/backups   -> /srv/data/backups   (pg_dump files)
+# DATA_DIR accepts an absolute Windows path for a dedicated data drive.
+# The folders must exist before `docker compose up` (Start Stock POS.bat and
+# "First Time Setup.bat" create them; bind mounts use create_host_path:false).
 
 # Pin the Compose project name so volume/container names are stable regardless
 # of the checkout folder. Override with COMPOSE_PROJECT_NAME in `.env`.
@@ -38,11 +48,19 @@ x-api-build: &api-build
     context: ../backend
     dockerfile: Dockerfile
 
+# Lightweight logging: containers never grow the host disk unbounded.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   mj-stock-management-db:
     container_name: mj-stock-management-db
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-mj}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mj}
@@ -54,14 +72,16 @@ services:
       - "127.0.0.1:55432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mj} -d ${POSTGRES_DB:-mj}"]
-      interval: 5s
+      interval: 30s
       timeout: 3s
-      retries: 12
+      retries: 3
+      start_period: 30s
 
   mj-stock-management-redis:
     container_name: mj-stock-management-redis
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *logging
     command: redis-server --appendonly yes
     volumes:
       - redisdata:/data
@@ -70,20 +90,33 @@ services:
       - "127.0.0.1:56379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
+      interval: 30s
       timeout: 3s
-      retries: 10
+      retries: 3
+      start_period: 15s
 
   mj-stock-management-api:
     <<: *api-build
     container_name: mj-stock-management-api
     restart: unless-stopped
+    logging: *logging
     ports:
       # Loopback only: API docs / direct calls from this PC (frontend nginx
       # proxies /api and /health too).
       - "127.0.0.1:${API_HOST_PORT:-8100}:8000"
     volumes:
-      - mediadata:/srv/data/media
+      # Local file storage + backups on the host (long-form bind syntax;
+      # the folders must pre-exist — see the header comment).
+      - type: bind
+        source: ${DATA_DIR:-..}/data/uploads
+        target: /srv/data/uploads
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DATA_DIR:-..}/data/backups
+        target: /srv/data/backups
+        bind:
+          create_host_path: false
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mj}:${POSTGRES_PASSWORD:-mj}@mj-stock-management-db:5432/${POSTGRES_DB:-mj}
       REDIS_URL: redis://mj-stock-management-redis:6379/0
@@ -93,7 +126,12 @@ services:
       TELEGRAM_BOT_CLIENT_ID: ${TELEGRAM_BOT_CLIENT_ID:-mj-telegram-bot}
       TELEGRAM_BOT_CLIENT_SECRET: ${TELEGRAM_BOT_CLIENT_SECRET:-dev-only-telegram-secret-change-me-0123456789abcdef}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-      LOCAL_STORAGE_DIR: /srv/data/media
+      # Local file storage (product/brand images, uploads) + pg_dump backups
+      # live on the host bind mounts above.
+      LOCAL_STORAGE_DIR: /srv/data/uploads
+      LOCAL_BACKUP_DIR: /srv/data/backups
+      # Optional retention override (0 = use the `backup.keep_versions` setting).
+      BACKUP_KEEP_VERSIONS: ${KEEP_VERSIONS:-0}
       SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:80,http://127.0.0.1:80}
@@ -112,9 +150,9 @@ services:
     healthcheck:
       # Deep health: only "ok" when PostgreSQL and Redis respond.
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/health/ready"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 30
+      retries: 10
       start_period: 60s
     command: >
       sh -c "alembic upgrade head &&
@@ -124,6 +162,7 @@ services:
     container_name: mj-stock-management-frontend
     image: ${IMAGE_REGISTRY:-mj}/frontend:${IMAGE_TAG:-local}
     pull_policy: ${PULL_POLICY:-build}
+    logging: *logging
     build:
       context: ../frontend
       dockerfile: Dockerfile
@@ -141,39 +180,13 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
-      interval: 30s
+      interval: 60s
       timeout: 5s
       start_period: 45s
-      retries: 5
-
-  mj-stock-management-telegram-bot:
-    container_name: mj-stock-management-telegram-bot
-    image: ${IMAGE_REGISTRY:-mj}/telegram-bot:${IMAGE_TAG:-local}
-    pull_policy: ${PULL_POLICY:-build}
-    build:
-      context: ../backend
-      dockerfile: Dockerfile.telegram
-    restart: unless-stopped
-    environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mj}:${POSTGRES_PASSWORD:-mj}@mj-stock-management-db:5432/${POSTGRES_DB:-mj}
-      REDIS_URL: redis://mj-stock-management-redis:6379/0
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-      TELEGRAM_BOT_MODE: ${TELEGRAM_BOT_MODE:-polling}
-      TELEGRAM_BOT_CLIENT_ID: ${TELEGRAM_BOT_CLIENT_ID:-mj-telegram-bot}
-      TELEGRAM_BOT_CLIENT_SECRET: ${TELEGRAM_BOT_CLIENT_SECRET:-dev-only-telegram-secret-change-me-0123456789abcdef}
-      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost}
-    depends_on:
-      mj-stock-management-db:
-        condition: service_healthy
-      mj-stock-management-redis:
-        condition: service_healthy
-      mj-stock-management-api:
-        condition: service_started
+      retries: 3
 
 volumes:
   pgdata:
     name: mj-stock-management-pgdata
   redisdata:
     name: mj-stock-management-redisdata
-  mediadata:
-    name: mj-stock-management-mediadata

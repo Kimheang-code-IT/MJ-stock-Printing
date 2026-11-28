@@ -1,6 +1,5 @@
 import type { DocumentTabSchema } from '~/types/mj/common'
 import { adminModules } from './admin-modules'
-import { deliveryModules } from './delivery-modules'
 import { stockModules } from './stock-modules'
 
 /**
@@ -25,6 +24,9 @@ export type ModuleField = {
    *  discovered in the loaded rows. */
   optionsOnly?: boolean
   required?: boolean
+  min?: number
+  step?: number
+  fractionDigits?: number
   colSpan?: 1 | 2
   computed?: boolean
   createOnly?: boolean
@@ -44,6 +46,8 @@ export type ModuleLineColumn = {
   options?: readonly string[] | string[]
   /** Static items, or a per-row resolver (e.g. options derived from the row's product). */
   optionItems?: ModuleLineOptionItem[] | ((row: Record<string, unknown>) => ModuleLineOptionItem[])
+  /** Resolve select options from a loaded entity collection (id → label). */
+  optionsCollection?: string
   /** Cell/input width override (e.g. 'w-80 min-w-64'); defaults per key. */
   width?: string
   /** Render select columns with a searchable input menu (e.g. product picker). */
@@ -134,6 +138,12 @@ export type ModuleConfig = {
   /** Permission for the Create action when it differs from `{prefix}.create`.
    * Also lets a readOnly report module route Create to a full-page /new flow. */
   createPermission?: string
+  /** Create target when it differs from `{path}/new` (e.g. Purchase Report
+   *  routes Create to the Inventory purchase form). */
+  createPath?: string
+  /** Optional secondary "Returns" context rendered on this page via
+   *  `?view=returns` (Sales/Purchase Report own their return history). */
+  returnsModulePath?: string
   /** Exact backend codes for create/edit/delete/operate on this module. */
   actionPermissions?: ModuleActionPermissions
   titleKey?: string
@@ -168,7 +178,7 @@ function createModule(partial: Omit<ModuleConfig, 'canCreate'> & { canCreate?: b
   }
 }
 
-export const appModules: ModuleConfig[] = [...adminModules, ...stockModules, ...deliveryModules]
+export const appModules: ModuleConfig[] = [...adminModules, ...stockModules]
 
 export { f, col, createModule }
 

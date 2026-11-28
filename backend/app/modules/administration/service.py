@@ -1,4 +1,5 @@
 import logging
+import re
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -24,7 +25,7 @@ logger = logging.getLogger("mj.administration")
 
 # Settings catalog: group -> {key: default}. Secrets are masked on read.
 SETTING_GROUPS: dict[str, dict[str, object]] = {
-    "shop": {"shop_name": "MJ Printing", "logo": "", "phone": "", "email": "", "address": ""},
+    "shop": {"shop_name": "MJ Printing", "logo": "", "phone": "", "email": "", "address": "", "description": ""},
     "currency": {"code": "USD", "symbol": "$", "decimal_places": 2},
     "pos": {
         "default_customer": "",
@@ -79,12 +80,11 @@ SETTING_GROUPS: dict[str, dict[str, object]] = {
     "backup": {
         "enabled": False,
         "interval_hours": 24,
-        "spreadsheet_id": "",
-        "service_account_json": "",
+        "keep_versions": 7,
     },
 }
 
-SECRET_SETTING_KEYS = frozenset({"telegram.bot_token", "backup.service_account_json"})
+SECRET_SETTING_KEYS = frozenset({"telegram.bot_token"})
 _MASK = "********"
 
 
@@ -547,6 +547,11 @@ class AdministrationService:
                             "The Telegram Chat ID is too long",
                             field_errors={"telegram.chat_id": "Maximum length is 128 characters"},
                         )
+                elif full_key == "telegram.daily_summary_time":
+                    if not isinstance(value, str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', value.strip()):
+                        raise ValidationError('Daily summary time must use HH:mm (24-hour time)',
+                                              field_errors={full_key: 'Enter a time such as 07:00 or 20:30'})
+                    value = value.strip()
                 elif full_key == "backup.interval_hours":
                     try:
                         value = int(value)

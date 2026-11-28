@@ -17,9 +17,9 @@ describe('telegram settings', () => {
     expect(keys).not.toContain('__telegramConnection')
   })
 
-  it('omits the Telegram feature toggles from Settings', () => {
+  it('exposes password reset while omitting unrelated legacy toggles', () => {
     const keys = telegramFields.map(field => field.key)
-    expect(keys).not.toContain('telegram.passwordResetEnabled')
+    expect(keys).toContain('telegram.passwordResetEnabled')
     expect(keys).not.toContain('telegram.paymentInvoiceNotifyEnabled')
     expect(keys).not.toContain('telegram.stockInquiryEnabled')
   })

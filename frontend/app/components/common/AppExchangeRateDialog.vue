@@ -10,14 +10,17 @@ const props = withDefaults(defineProps<{
   open?: boolean
   /** Pre-fill when a valid rate is already known (e.g. re-opening). */
   initialRate?: number
+  minRate?: number
 }>(), {
   open: false,
   initialRate: undefined,
+  minRate: 1,
 })
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
   confirm: [rate: number]
+  close: [rate: number | undefined]
 }>()
 
 const { t } = useI18n()
@@ -33,7 +36,7 @@ watch(() => props.open, (open) => {
   touched.value = false
 })
 
-const rateInvalid = computed(() => touched.value && !(Number(rateInput.value || 0) > 0))
+const rateInvalid = computed(() => touched.value && !(Number(rateInput.value || 0) >= props.minRate))
 
 function onInput(value: number | undefined) {
   touched.value = true
@@ -43,12 +46,14 @@ function onInput(value: number | undefined) {
 function submit() {
   touched.value = true
   const rate = Number(rateInput.value || 0)
-  if (!(rate > 0)) return
+  if (!Number.isFinite(rate) || rate < props.minRate) return
   emit('confirm', rate)
+  emit('close', rate)
   emit('update:open', false)
 }
 
 function close() {
+  emit('close', undefined)
   emit('update:open', false)
 }
 </script>
@@ -71,7 +76,7 @@ function close() {
       >
         <UInputNumber
           :model-value="rateInput"
-          :min="1"
+          :min="minRate"
           :step="1"
           :increment="false"
           :decrement="false"
@@ -95,7 +100,7 @@ function close() {
         />
         <UButton
           icon="i-lucide-check"
-          :disabled="!(Number(rateInput || 0) > 0)"
+          :disabled="!Number.isFinite(Number(rateInput)) || !(Number(rateInput || 0) >= minRate)"
           :label="t('common.confirm')"
           @click="submit"
         />

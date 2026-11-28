@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 
-export type ConfirmKind = 'delete' | 'save' | 'submit' | 'update' | 'unsaved' | 'activate' | 'deactivate' | 'generic'
+export type ConfirmKind = 'delete' | 'save' | 'submit' | 'update' | 'unsaved' | 'generic'
 
 export type ConfirmColor = 'error' | 'primary' | 'neutral' | 'warning'
 
@@ -70,18 +70,6 @@ export const CONFIRM_PRESETS: Record<ConfirmKind, Partial<ConfirmOptions> & { co
     descriptionKey: 'core.common.unsavedDescription',
     confirmLabelKey: 'core.common.discardChanges',
     cancelLabelKey: 'core.common.keepEditing',
-    confirmColor: 'warning',
-  },
-  activate: {
-    titleKey: 'core.confirm.activateTitle',
-    descriptionKey: 'core.confirm.activateDescription',
-    confirmLabelKey: 'core.rowActions.activate',
-    confirmColor: 'primary',
-  },
-  deactivate: {
-    titleKey: 'core.confirm.deactivateTitle',
-    descriptionKey: 'core.confirm.deactivateDescription',
-    confirmLabelKey: 'core.rowActions.deactivate',
     confirmColor: 'warning',
   },
   generic: {

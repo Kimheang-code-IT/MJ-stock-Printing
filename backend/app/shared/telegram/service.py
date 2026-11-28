@@ -1,6 +1,6 @@
 """Canonical Telegram notification service (spec §3.6).
 
-One service owns every business notification: expiry alerts, sale
+One service owns every business notification: sale
 notifications, purchase (Stock In) notifications, the daily summary and the
 test message. Rules:
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import html
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.administration.service import get_setting_value
 from app.modules.auth.models import User
+from app.shared.telegram.tree import Branch, leaf, tree_message
 
 logger = logging.getLogger("mj.telegram")
 
@@ -34,7 +35,7 @@ Sender = callable
 
 # ------------------------------------------------------- bilingual text tables
 #
-# Receipt-style notification cards (Telegram HTML). The language is the
+# Tree notification cards (Telegram HTML). The language is the
 # `telegram.notification_language` setting (English by default) so an operator
 # can switch every bot message to Khmer from Settings.
 
@@ -63,6 +64,8 @@ _LABELS: dict[str, dict[str, str]] = {
         "payment_method": "Payment",
         "delivery": "Delivery",
         "products": "Products",
+        "totals": "Totals",
+        "more_items": "More items",
         "subtotal": "Subtotal",
         "delivery_fee": "Delivery Fee",
         "tax": "Tax",
@@ -77,8 +80,6 @@ _LABELS: dict[str, dict[str, str]] = {
         "purchases": "Purchases",
         "customer_debt": "Customer debt outstanding",
         "supplier_debt": "Supplier debt outstanding",
-        "delivered": "Delivered",
-        "pending_deliveries": "Pending deliveries",
         "out_of_stock": "Out-of-stock products",
     },
     "km": {
@@ -96,6 +97,8 @@ _LABELS: dict[str, dict[str, str]] = {
         "payment_method": "ការបង់ប្រាក់",
         "delivery": "ដឹកជញ្ជូន",
         "products": "ទំនិញ",
+        "totals": "ទឹកប្រាក់សរុប",
+        "more_items": "ទំនិញបន្ថែម",
         "subtotal": "សរុបរង",
         "delivery_fee": "តម្លៃដឹកជញ្ជូន",
         "tax": "ពន្ធ",
@@ -110,8 +113,6 @@ _LABELS: dict[str, dict[str, str]] = {
         "purchases": "ការទិញ",
         "customer_debt": "បំណុលអតិថិជននៅសល់",
         "supplier_debt": "បំណុលអ្នកផ្គត់ផ្គង់នៅសល់",
-        "delivered": "បានដឹកជញ្ជូន",
-        "pending_deliveries": "ការដឹកជញ្ជូនកំពុងរង់ចាំ",
         "out_of_stock": "ទំនិញអស់ស្តុក",
     },
 }
@@ -163,18 +164,19 @@ def _fmt_qty(value) -> str:
         return str(value if value is not None else "-")
 
 
-def _product_lines(items, currency, label: dict) -> list[str]:
-    """Numbered product rows shared by the sale and purchase cards."""
-    if not items:
-        return []
-    lines = ["", f"<b>{label['products']}:</b>"]
-    for index, item in enumerate(items, start=1):
-        name = _esc(item.get("name") or "-")
+def _product_branches(items, currency, label: dict) -> list[Branch]:
+    """Bound detail rows so large invoices still fit Telegram's text limit."""
+    items = items or []
+    lines = []
+    for index, item in enumerate(items[:12], start=1):
+        name = str(item.get("name") or "-")[:70]
         quantity = _fmt_qty(item.get("quantity"))
         quantity_text = quantity
         price = _money(item.get("unit_price", item.get("unit_cost")), currency)
         line_total = _money(item.get("line_total"), currency)
-        lines.append(f"{index}. {name} {quantity_text} @ {price} = {line_total}")
+        lines.append(Branch(f"{index}. {name} {quantity_text} @ {price} = {line_total}"))
+    if len(items) > 12:
+        lines.append(leaf(label['more_items'], len(items) - 12))
     return lines
 
 
@@ -197,7 +199,7 @@ async def recipients(session: AsyncSession) -> list[str]:
             User.telegram_chat_id != "",
         )
     )
-    recipient_list = [str(chat_id) for chat_id in result.scalars().all()]
+    recipient_list = list(dict.fromkeys(str(chat_id).strip() for chat_id in result.scalars().all() if str(chat_id).strip()))
     # The Settings Telegram "Chat/Group ID" is a global fallback recipient
     # (e.g. a group chat) in addition to the verified per-user chats.
     configured = str(await get_setting_value(session, "telegram", "chat_id", "") or "").strip()
@@ -475,67 +477,56 @@ def _stamp(raw: str, timezone_name: str) -> str:
 
 
 def format_sale_text(payload: dict, *, timezone_name: str = "UTC", lang: str = "en") -> str:
-    """Receipt-style HTML sale card. Never includes invoice files/PDFs."""
+    """Tree-formatted sale snapshot, including services, deposits and debt."""
     lang = normalize_language(lang)
     label = _LABELS[lang]
     currency = payload.get("currency") or "USD"
-    lines = [f"{_EMOJI['sale']} <b>{label['sale']}</b>", ""]
-    lines.append(f"{label['invoice_id']}: {_esc(payload.get('invoice_no', '-'))}")
-    lines.append(f"{label['customer']}: {_esc(payload.get('customer') or label['walkin'])}")
+    customer = leaf(label['customer'], payload.get('customer') or label['walkin'])
     if payload.get("customer_phone"):
-        lines.append(f"{label['phone']}: {_esc(payload['customer_phone'])}")
-    lines.append(
-        f"{label['payment_method']}: {_esc(_method_label(payload.get('payment_method'), lang))}"
-    )
-    if _nonzero(payload.get("delivery_price")):
-        lines.append(f"{label['delivery']}: {_money(payload['delivery_price'], currency)}")
-
-    lines.extend(_product_lines(payload.get("items"), currency, label))
-
-    lines.append("")
+        customer.children.append(leaf(label['phone'], payload['customer_phone']))
+    totals = []
     if payload.get("subtotal") is not None:
-        lines.append(f"{label['subtotal']}: {_money(payload['subtotal'], currency)}")
+        totals.append(leaf(label['subtotal'], _money(payload['subtotal'], currency)))
     if _nonzero(payload.get("delivery_price")):
-        lines.append(f"{label['delivery_fee']}: {_money(payload['delivery_price'], currency)}")
-    lines.append(f"<b>{label['total']}: {_money(payload.get('total'), currency)}</b>")
+        totals.append(leaf(label['delivery_fee'], _money(payload['delivery_price'], currency)))
+    totals.append(leaf(label['total'], _money(payload.get('total'), currency)))
     if payload.get("paid") is not None:
-        lines.append(f"{label['paid']}: {_money(payload['paid'], currency)}")
-    if _nonzero(payload.get("debt")):
-        lines.append(f"{label['debt']}: {_money(payload['debt'], currency)}")
-    lines.append("")
-    lines.append(f"{label['date']}: {_esc(_stamp(payload.get('occurred_at', ''), timezone_name))}")
+        totals.append(leaf(label['paid'], _money(payload['paid'], currency)))
+    totals.append(leaf(label['debt'], _money(payload.get('debt', 0), currency)))
+    items = payload.get('items') or []
+    branches = [leaf(label['invoice_id'], payload.get('invoice_no', '-')), customer,
+                leaf(label['payment_method'], _method_label(payload.get('payment_method'), lang)),
+                Branch(f"{label['products']}: {payload.get('item_count', len(items))}", _product_branches(items, currency, label)),
+                Branch(label['totals'], totals),
+                leaf(label['date'], _stamp(payload.get('occurred_at', ''), timezone_name))]
     if payload.get("cashier"):
-        lines.append(f"{label['by']}: {_esc(payload['cashier'])}")
-    return "\n".join(lines)
+        branches.append(leaf(label['by'], payload['cashier']))
+    return tree_message(f"{_EMOJI['sale']} {label['sale']}", branches)
 
 
 def format_purchase_text(payload: dict, *, timezone_name: str = "UTC", lang: str = "en") -> str:
-    """Receipt-style HTML purchase (Stock In) card."""
+    """Tree-formatted confirmed purchase snapshot."""
     lang = normalize_language(lang)
     label = _LABELS[lang]
     currency = payload.get("currency") or "USD"
-    lines = [f"{_EMOJI['purchase']} <b>{label['purchase']}</b>", ""]
-    lines.append(f"{label['document']}: {_esc(payload.get('document_no', '-'))}")
+    branches = [leaf(label['document'], payload.get('document_no', '-'))]
     if payload.get("supplier"):
-        lines.append(f"{label['supplier']}: {_esc(payload['supplier'])}")
-
-    lines.extend(_product_lines(payload.get("items"), currency, label))
-
-    lines.append("")
+        branches.append(leaf(label['supplier'], payload['supplier']))
+    items = payload.get('items') or []
+    branches.append(Branch(f"{label['products']}: {payload.get('item_count', len(items))}", _product_branches(items, currency, label)))
+    totals = []
     if payload.get("subtotal") is not None:
-        lines.append(f"{label['subtotal']}: {_money(payload['subtotal'], currency)}")
+        totals.append(leaf(label['subtotal'], _money(payload['subtotal'], currency)))
     if _nonzero(payload.get("tax")):
-        lines.append(f"{label['tax']}: {_money(payload['tax'], currency)}")
-    lines.append(f"<b>{label['total']}: {_money(payload.get('total'), currency)}</b>")
+        totals.append(leaf(label['tax'], _money(payload['tax'], currency)))
+    totals.append(leaf(label['total'], _money(payload.get('total'), currency)))
     if payload.get("paid") is not None:
-        lines.append(f"{label['paid']}: {_money(payload['paid'], currency)}")
-    if _nonzero(payload.get("debt")):
-        lines.append(f"{label['debt']}: {_money(payload['debt'], currency)}")
-    lines.append("")
-    lines.append(f"{label['date']}: {_esc(_stamp(payload.get('occurred_at', ''), timezone_name))}")
+        totals.append(leaf(label['paid'], _money(payload['paid'], currency)))
+    totals.append(leaf(label['debt'], _money(payload.get('debt', 0), currency)))
+    branches.extend([Branch(label['totals'], totals), leaf(label['date'], _stamp(payload.get('occurred_at', ''), timezone_name))])
     if payload.get("user"):
-        lines.append(f"{label['by']}: {_esc(payload['user'])}")
-    return "\n".join(lines)
+        branches.append(leaf(label['by'], payload['user']))
+    return tree_message(f"{_EMOJI['purchase']} {label['purchase']}", branches)
 
 
 def format_payment_text(payload: dict, *, timezone_name: str = "UTC", lang: str = "en") -> str:
@@ -600,17 +591,20 @@ async def daily_summary_totals(session: AsyncSession, *, day: date | None = None
     USD and KHR totals are NEVER summed together — every amount stays in its
     document currency and the summary reports both columns separately.
     """
-    from app.modules.customers.models import CustomerDebt
-    from app.modules.delivery.models import DeliveryNote
+    from app.modules.setups.models import CustomerDebt
     from app.modules.pos.models import Sale
     from app.modules.stock.models import Product, StockBalance, StockTransaction, StockTransactionItem
-    from app.modules.suppliers.models import SupplierDebt
+    from app.modules.setups.models import SupplierDebt
 
-    day = day or _local_today(
-        str(await get_setting_value(session, "system", "timezone", "UTC") or "UTC")
-    )
-    day_start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-    day_end = datetime(day.year, day.month, day.day + 1, tzinfo=timezone.utc)
+    tz_name = str(await get_setting_value(session, "system", "timezone", "UTC") or "UTC")
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = ZoneInfo('UTC')
+    day = day or datetime.now(tz).date()
+    # Build both midnights in local time (including DST), then query UTC.
+    day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
+    day_end = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
 
     async def currency_totals(stmt_model, date_col, total_expr=None):
         rows = await session.execute(
@@ -651,6 +645,7 @@ async def daily_summary_totals(session: AsyncSession, *, day: date | None = None
             StockTransaction.transaction_date >= day_start,
             StockTransaction.transaction_date < day_end,
             StockTransaction.transaction_type == "STOCK_IN",
+            StockTransaction.status == "CONFIRMED",
         )
         .group_by(StockTransaction.currency)
     )
@@ -659,37 +654,13 @@ async def daily_summary_totals(session: AsyncSession, *, day: date | None = None
         for currency, count, total in purchase_rows.all()
     }
 
-    customer_debt_total = Decimal(
-        (
-            await session.execute(
-                select(func.coalesce(func.sum(CustomerDebt.remaining_amount), 0)).where(
-                    CustomerDebt.status != "PAID"
-                )
-            )
-        ).scalar_one()
-    )
-    supplier_debt_total = Decimal(
-        (
-            await session.execute(
-                select(func.coalesce(func.sum(SupplierDebt.remaining_amount), 0)).where(
-                    SupplierDebt.status != "PAID"
-                )
-            )
-        ).scalar_one()
-    )
+    async def debt_totals(model):
+        rows = await session.execute(select(model.currency, func.sum(model.remaining_amount))
+                                     .where(model.remaining_amount > 0).group_by(model.currency))
+        return {currency: str(Decimal(total).quantize(Decimal('0.01'))) for currency, total in rows}
 
-    deliveries = (
-        await session.execute(
-            select(DeliveryNote.status, func.count()).group_by(DeliveryNote.status)
-        )
-    ).all()
-    delivery_counts = {str(status): int(count) for status, count in deliveries}
-    delivered_count = delivery_counts.get("DELIVERED", 0)
-    pending_delivery_count = sum(
-        count
-        for status, count in delivery_counts.items()
-        if status not in ("DELIVERED", "RETURNED", "FAILED")
-    )
+    customer_debts = await debt_totals(CustomerDebt)
+    supplier_debts = await debt_totals(SupplierDebt)
 
     out_of_stock = int(
         (
@@ -709,10 +680,11 @@ async def daily_summary_totals(session: AsyncSession, *, day: date | None = None
         "day": day.isoformat(),
         "sales": {currency: {"count": row["count"], "total": str(row["total"])} for currency, row in sales.items()},
         "purchases": {currency: {"count": row["count"], "total": str(row["total"])} for currency, row in purchases.items()},
-        "customer_debt_total": str(customer_debt_total.quantize(Decimal("0.01"))),
-        "supplier_debt_total": str(supplier_debt_total.quantize(Decimal("0.01"))),
-        "delivered_count": delivered_count,
-        "pending_delivery_count": pending_delivery_count,
+        "customer_debt_by_currency": customer_debts,
+        "supplier_debt_by_currency": supplier_debts,
+        # Compatibility subtotals are USD-only; never add USD and KHR.
+        "customer_debt_total": customer_debts.get('USD', '0.00'),
+        "supplier_debt_total": supplier_debts.get('USD', '0.00'),
         "out_of_stock_count": out_of_stock,
     }
 
@@ -721,28 +693,20 @@ def format_daily_summary_text(summary: dict, *, lang: str = "en") -> str:
     """Render the daily summary; USD and KHR columns are kept separate."""
     lang = normalize_language(lang)
     label = _LABELS[lang]
-    lines = [f"{_EMOJI['daily']} <b>{label['daily']} {summary.get('day', '')}</b>", ""]
-
-    sales = summary.get("sales") or {}
-    sale_count = sum(int(row["count"]) for row in sales.values())
-    lines.append(f"{label['sales']}: {sale_count}")
-    for currency in ("USD", "KHR"):
-        if sales.get(currency):
-            lines.append(f"  {currency} {label['sales']}: {sales[currency]['total']}")
-
-    purchases = summary.get("purchases") or {}
-    purchase_count = sum(int(row["count"]) for row in purchases.values())
-    lines.append(f"{label['purchases']}: {purchase_count}")
-    for currency in ("USD", "KHR"):
-        if purchases.get(currency):
-            lines.append(f"  {currency} {label['purchases']}: {purchases[currency]['total']}")
-
-    lines.append(f"{label['customer_debt']}: {summary.get('customer_debt_total', '-')}")
-    lines.append(f"{label['supplier_debt']}: {summary.get('supplier_debt_total', '-')}")
-    lines.append(f"{label['delivered']}: {summary.get('delivered_count', 0)}")
-    lines.append(f"{label['pending_deliveries']}: {summary.get('pending_delivery_count', 0)}")
-    lines.append(f"{label['out_of_stock']}: {summary.get('out_of_stock_count', 0)}")
-    return "\n".join(lines)
+    branches = [leaf(label['date'], summary.get('day', ''))]
+    for key in ('sales', 'purchases'):
+        amounts = summary.get(key) or {}
+        count = sum(int(row['count']) for row in amounts.values())
+        branches.append(Branch(f'{label[key]}: {count}', [
+            leaf(currency, _money(amounts.get(currency, {}).get('total', 0), currency))
+            for currency in ('USD', 'KHR')
+        ]))
+    for key in ('customer_debt', 'supplier_debt'):
+        amounts = summary.get(f'{key}_by_currency', {'USD': summary.get(f'{key}_total', 0)})
+        branches.append(Branch(label[key], [leaf(currency, _money(amounts.get(currency, 0), currency))
+                                           for currency in ('USD', 'KHR')]))
+    branches.append(leaf(label['out_of_stock'], summary.get('out_of_stock_count', 0)))
+    return tree_message(f"{_EMOJI['daily']} {label['daily']}", branches)
 
 
 async def send_daily_summary(session: AsyncSession, *, sender=None, day: date | None = None) -> dict:

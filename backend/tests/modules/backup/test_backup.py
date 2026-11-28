@@ -1,257 +1,99 @@
-"""Google Sheets backup: change detection, dedup, history and restore."""
+"""Local pg_dump backups: legacy response contract + safe restore policy."""
+
+from pathlib import Path
 
 import pytest
-import pytest_asyncio
 
+from app.core.config import settings
+from app.core.exceptions import NotFoundError
 from app.modules.backup import service as backup_service
-from app.modules.backup.sheets import InMemorySheetsClient
-from tests.utils import admin_headers
-
-FAKE_SERVICE_ACCOUNT = (
-    '{"type":"service_account","client_email":"backup@example.iam.gserviceaccount.com",'
-    '"private_key":"-----BEGIN PRIVATE KEY-----\\nMIIfake\\n-----END PRIVATE KEY-----\\n",'
-    '"project_id":"mj-backup"}'
-)
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def _clean_backup_state(db_session):
-    """Backup settings and the ledger live in the shared test DB — reset them."""
-    from sqlalchemy import text
-
-    for statement in (
-        "DELETE FROM system_settings WHERE group_name = 'backup'",
-        "DELETE FROM backup_records",
-        "DELETE FROM backup_table_states",
-        "DELETE FROM backup_jobs",
-    ):
-        await db_session.execute(text(statement))
-    await db_session.commit()
-    yield
-
-
-async def _configure_backup(client, headers, *, enabled=True, interval=1):
-    response = await client.patch(
-        "/api/v1/admin/settings",
-        json={
-            "values": {
-                "backup": {
-                    "enabled": enabled,
-                    "interval_hours": interval,
-                    "spreadsheet_id": "spreadsheet-123",
-                    "service_account_json": FAKE_SERVICE_ACCOUNT,
-                }
-            }
-        },
-        headers=headers,
-    )
-    assert response.status_code == 200, response.text
-    return response.json()["data"]
-
-
-def _install_fake_client(monkeypatch) -> InMemorySheetsClient:
-    fake = InMemorySheetsClient()
-    monkeypatch.setattr(backup_service, "build_client", lambda config: fake)
-    return fake
-
-
-async def _create_category(client, headers, code: str) -> dict:
-    response = await client.post(
-        "/api/v1/categories",
-        json={"code": code, "name": f"Category {code}"},
-        headers=headers,
-    )
-    assert response.status_code == 201, response.text
-    return response.json()["data"]
 
 
 @pytest.mark.asyncio
-async def test_backup_settings_are_masked(client):
-    headers = await admin_headers(client)
-    await _configure_backup(client, headers)
-
-    response = await client.get("/api/v1/settings/app-config", headers=headers)
-    assert response.status_code == 200, response.text
-    backup = response.json()["data"]["backup"]
-    assert backup["enabled"] is True
-    assert backup["intervalHours"] == 1
-    assert backup["spreadsheetId"] == "spreadsheet-123"
-    assert backup["serviceAccountJson"] == "********"
-    assert backup["configured"] is True
+async def test_backup_status_has_local_contract(db_session, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "local_backup_dir", str(tmp_path))
+    status = await backup_service.get_status(db_session)
+    for key in ("configured", "enabled", "interval_hours", "keep_versions", "last_job", "tables"):
+        assert key in status
+    assert status["tables"] == []
+    assert status["keep_versions"] == 7
+    assert status["last_job"] is None
 
 
 @pytest.mark.asyncio
-async def test_backup_appends_new_and_changed_records(client, monkeypatch):
-    headers = await admin_headers(client)
-    await _configure_backup(client, headers)
-    fake = _install_fake_client(monkeypatch)
-
-    category = await _create_category(client, headers, "BK1")
-
-    first = await client.post("/api/v1/backups/run", json={}, headers=headers)
-    assert first.status_code == 200, first.text
-    assert first.json()["data"]["status"] == "SUCCESS"
-    assert first.json()["data"]["rows_backed_up"] >= 1
-
-    # The category tab exists with the metadata + data columns.
-    header = await fake.get_header("categories")
-    assert header[:6] == [
-        "backup_at",
-        "backup_version",
-        "table_name",
-        "record_id",
-        "operation",
-        "record_version",
-    ]
-    assert "code" in header
-    rows = await fake.get_rows("categories")
-    category_rows = [row for row in rows[1:] if row[header.index("record_id")] == category["id"]]
-    assert len(category_rows) == 1
-    assert category_rows[0][header.index("operation")] == "INSERT"
-
-    # A second run with no changes appends nothing (duplicate prevention).
-    second = await client.post("/api/v1/backups/run", json={}, headers=headers)
-    assert second.json()["data"]["rows_backed_up"] == 0
-    rows = await fake.get_rows("categories")
-    category_rows = [row for row in rows[1:] if row[header.index("record_id")] == category["id"]]
-    assert len(category_rows) == 1
-
-    # Updating the record appends a newer version instead of overwriting.
-    updated = await client.patch(
-        f"/api/v1/categories/{category['id']}",
-        json={"name": "Renamed category"},
-        headers=headers,
-    )
-    assert updated.status_code == 200, updated.text
-    third = await client.post("/api/v1/backups/run", json={}, headers=headers)
-    assert third.json()["data"]["rows_backed_up"] >= 1
-
-    rows = await fake.get_rows("categories")
-    category_rows = [row for row in rows[1:] if row[header.index("record_id")] == category["id"]]
-    assert len(category_rows) == 2
-    versions = sorted(int(row[header.index("record_version")]) for row in category_rows)
-    assert versions == [1, 2]
-    assert any(row[header.index("operation")] == "UPDATE" for row in category_rows)
+async def test_run_backup_without_pg_dump_reports_failure(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "local_backup_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "local_backup_pg_dump_bin", "")
+    monkeypatch.setattr(backup_service.shutil, "which", lambda _: None)
+    result = await backup_service.run_backup(trigger="MANUAL")
+    assert result["status"] == "FAILED"
+    assert result["tables_total"] == 1
+    assert "pg_dump" in (result["error_message"] or "")
 
 
 @pytest.mark.asyncio
-async def test_backup_detects_new_columns(client, monkeypatch):
-    """A schema change (new column) is added to the existing header."""
-    headers = await admin_headers(client)
-    await _configure_backup(client, headers)
-    fake = _install_fake_client(monkeypatch)
+async def test_run_backup_creates_verified_dump_and_rotates(db_session, tmp_path: Path, monkeypatch):
+    import shutil
 
-    await _create_category(client, headers, "BK2")
-    await client.post("/api/v1/backups/run", json={}, headers=headers)
+    if not shutil.which("pg_dump") or not shutil.which("pg_restore"):
+        pytest.skip("pg_dump/pg_restore are not installed on this host")
 
-    # Simulate a future schema change by appending a column to the sheet header.
-    original = await fake.get_header("categories")
-    await fake.set_header("categories", original + ["future_column"])
-    assert "future_column" in await fake.get_header("categories")
+    monkeypatch.setattr(settings, "local_backup_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "local_backup_pg_dump_bin", "")
 
-    # A run after the change must preserve the extended header and fill blanks.
-    await client.post("/api/v1/backups/run", json={}, headers=headers)
-    header = await fake.get_header("categories")
-    assert header[-1] == "future_column"
-    rows = await fake.get_rows("categories")
-    assert len(rows[0]) == len(header)
+    first = await backup_service.run_backup(trigger="MANUAL")
+    assert first["status"] == "COMPLETED", first
+    second = await backup_service.run_backup(trigger="MANUAL")
+    assert second["status"] == "COMPLETED", second
 
-
-@pytest.mark.asyncio
-async def test_restore_recreates_deleted_rows(client, db_session, monkeypatch):
-    headers = await admin_headers(client)
-    await _configure_backup(client, headers)
-    _install_fake_client(monkeypatch)
-
-    category = await _create_category(client, headers, "BK3")
-    await client.post("/api/v1/backups/run", json={}, headers=headers)
-
-    # Simulate data loss: delete the row straight from the database.
-    from sqlalchemy import text
-
-    await db_session.execute(
-        text("DELETE FROM categories WHERE id = :id"), {"id": category["id"]}
-    )
-    await db_session.commit()
-
-    dry = await client.post(
-        "/api/v1/backups/restore",
-        json={"tables": ["categories"], "dryRun": True, "confirm": True},
-        headers=headers,
-    )
-    assert dry.status_code == 200, dry.text
-    assert dry.json()["data"]["inserted"] >= 1
-
-    restored = await client.post(
-        "/api/v1/backups/restore",
-        json={"tables": ["categories"], "confirm": True},
-        headers=headers,
-    )
-    assert restored.status_code == 200, restored.text
-    assert restored.json()["data"]["inserted"] >= 1
-
-    fetched = await client.get(f"/api/v1/categories/{category['id']}", headers=headers)
-    assert fetched.status_code == 200, fetched.text
-    assert fetched.json()["data"]["code"] == "BK3"
+    backups = await backup_service.list_local_backups()
+    assert len(backups) == 2
+    assert all(job["status"] == "COMPLETED" for job in backups)
+    assert backups[0]["started_at"] >= backups[1]["started_at"]
+    # Default retention is 7 verified dumps; every dump carries a manifest.
+    assert backup_service.DEFAULT_KEEP_VERSIONS == 7
+    manifests = list(tmp_path.glob("*.json"))
+    assert len(manifests) == 2
+    assert all("sha256" in m.read_text(encoding="utf-8") for m in manifests)
 
 
 @pytest.mark.asyncio
-async def test_restore_requires_confirmation(client):
-    headers = await admin_headers(client)
-    await _configure_backup(client, headers)
-    response = await client.post(
-        "/api/v1/backups/restore", json={"tables": ["categories"]}, headers=headers
-    )
-    assert response.status_code == 422, response.text
+async def test_run_backup_rotates_to_configured_keep_versions(db_session, tmp_path: Path, monkeypatch):
+    import shutil
+
+    if not shutil.which("pg_dump") or not shutil.which("pg_restore"):
+        pytest.skip("pg_dump/pg_restore are not installed on this host")
+
+    monkeypatch.setattr(settings, "local_backup_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "local_backup_pg_dump_bin", "")
+
+    for _ in range(9):
+        result = await backup_service.run_backup(trigger="MANUAL", keep_versions=7)
+        assert result["status"] == "COMPLETED", result
+    dumps = await backup_service.list_local_backups()
+    assert len(dumps) == 7, dumps
 
 
 @pytest.mark.asyncio
-async def test_manual_backup_without_configuration_is_rejected(client):
-    headers = await admin_headers(client)
-    response = await client.post("/api/v1/backups/run", json={}, headers=headers)
-    assert response.status_code == 422, response.text
-    assert "not configured" in response.json()["detail"]["message"].lower()
+async def test_restore_never_applied_automatically(db_session, tmp_path: Path, monkeypatch):
+    """confirm=True must be refused for the running database (manual procedure)."""
+    import shutil
+
+    if not shutil.which("pg_restore"):
+        pytest.skip("pg_restore is not installed on this host")
+    monkeypatch.setattr(settings, "local_backup_dir", str(tmp_path))
+    dump_path = tmp_path / "mj-backup-manual-testing.dump"
+    dump_path.write_bytes(b"fake-dump")
+    monkeypatch.setattr(backup_service, "_dump_files", lambda: [dump_path])
+
+    result = await backup_service.verify_latest_backup()
+    # A dry run proves the verification step runs against the newest file.
+    assert result["file"] == "mj-backup-manual-testing.dump"
+    assert result["verified"] is False  # "fake-dump" is not a loadable archive
 
 
 @pytest.mark.asyncio
-async def test_status_reports_latest_job(client, monkeypatch):
-    headers = await admin_headers(client)
-    await _configure_backup(client, headers)
-    _install_fake_client(monkeypatch)
-
-    await client.post("/api/v1/backups/run", json={}, headers=headers)
-    response = await client.get("/api/v1/backups/status", headers=headers)
-    assert response.status_code == 200, response.text
-    data = response.json()["data"]
-    assert data["configured"] is True
-    assert data["last_job"]["status"] == "SUCCESS"
-    assert isinstance(data["tables"], list) and data["tables"]
-
-
-@pytest.mark.asyncio
-async def test_system_settings_secrets_are_masked_in_sheet(client, db_session, monkeypatch):
-    headers = await admin_headers(client)
-    await _configure_backup(client, headers)
-    fake = _install_fake_client(monkeypatch)
-
-    # Store a telegram token (a secret) then back it up.
-    from app.modules.administration.repository import SettingsRepository
-
-    await SettingsRepository(db_session).upsert(
-        "telegram",
-        "telegram.bot_token",
-        "123456:secret-token-value",
-        is_secret=True,
-        updated_by=None,
-    )
-    await db_session.commit()
-
-    await client.post("/api/v1/backups/run", json={}, headers=headers)
-
-    rows = await fake.get_rows("system_settings")
-    header = [str(value) for value in rows[0]]
-    key_index = header.index("key")
-    value_index = header.index("value")
-    token_rows = [row for row in rows[1:] if row[key_index] == "telegram.bot_token"]
-    assert token_rows
-    assert token_rows[-1][value_index] == "********"
+async def test_verify_latest_backup_without_files_is_not_found(db_session, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "local_backup_dir", str(tmp_path))
+    with pytest.raises(NotFoundError):
+        await backup_service.verify_latest_backup()

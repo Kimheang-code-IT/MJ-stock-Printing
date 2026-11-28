@@ -87,6 +87,9 @@ export function moduleFieldToDocumentField(
       }
     : undefined
   const meta = {
+    ...(field.min != null ? { min: field.min } : {}),
+    ...(field.step != null ? { step: field.step } : {}),
+    ...(field.fractionDigits != null ? { fractionDigits: field.fractionDigits } : {}),
     ...checkboxPair,
     ...extra.meta,
   }
@@ -276,14 +279,17 @@ function partyTabs(module: ModuleConfig, options: ModuleDocumentTabsOptions): Do
 
 /**
  * Product form tabs (spec §5.9): exactly **General** (identity fields + the
- * single editable sale price). Batch/expiry tracking and pricing history are no
+ * single editable sale price). Pricing history is no longer a document tab.
  * longer part of the product document.
  *
  * Create mode keeps only the editable General inputs.
  */
 function productTabs(module: ModuleConfig, options: ModuleDocumentTabsOptions): DocumentTabSchema[] {
+  const allSections = fieldsToSections(module.fields, options.readOnlyKeys, options)
+  // The Base UOM selector belongs on the UOM Conversion tab, not on General.
+  const uomSections = allSections.filter(section => section.id === 'units-of-measure')
   const generalSections: DocumentSectionSchema[] = [
-    ...fieldsToSections(module.fields, options.readOnlyKeys, options),
+    ...allSections.filter(section => section.id !== 'units-of-measure'),
     {
       id: 'sale-price',
       titleKey: 'app.modules.products.fields.salePrice',
@@ -306,6 +312,13 @@ function productTabs(module: ModuleConfig, options: ModuleDocumentTabsOptions): 
       label: 'General',
       sections: generalSections,
     },
+    ...visibleTables(module, options.isCreate).map((table) => {
+      const tab = tableTab(table, options)
+      if (table.key !== 'uomConversions' || !uomSections.length) return tab
+      // UOM tab = Base UOM selector + the conversion table (1 Base UOM =
+      // Factor × Convert To UOM).
+      return { ...tab, sections: [...uomSections, ...tab.sections] }
+    }),
   ]
 }
 

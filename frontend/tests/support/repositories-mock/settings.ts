@@ -75,7 +75,6 @@ export const MOCK_APP_CONFIG: AppConfig = {
     passwordResetEnabled: true,
     paymentInvoiceNotifyEnabled: true,
     stockInquiryEnabled: true,
-    expiryAlertsEnabled: true,
     // Backend catalog defaults: sale/purchase/summary notifications off.
     saleNotificationsEnabled: false,
     purchaseNotificationsEnabled: false,
@@ -85,10 +84,6 @@ export const MOCK_APP_CONFIG: AppConfig = {
   },
   stock: {
     lowStockLevel: 5,
-    trackExpiry: false,
-    expiryAlert1Days: 90,
-    expiryAlert2Days: 7,
-    telegramExpiryAlertsEnabled: true,
   },
   backup: {
     enabled: false,

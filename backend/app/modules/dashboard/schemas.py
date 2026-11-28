@@ -35,6 +35,8 @@ class ChartPointOut(BaseModel):
     sales_count: int
     income: Decimal
     expense: Decimal
+    debt: Decimal
+    supplier_debt: Decimal
 
 
 class SummaryOut(BaseModel):
@@ -47,7 +49,6 @@ class SummaryOut(BaseModel):
     customer_debt: Decimal
     supplier_debt: Decimal
     damage_loss: Decimal
-    pending_delivery_notes_count: int
 
 
 class RecentSaleOut(BaseModel):

@@ -76,10 +76,10 @@ export const PAGE_SIZE_OPTIONS: FieldOption[] = [
 
 export const LANDING_PAGE_OPTIONS: FieldOption[] = [
   { label: 'Dashboard', value: '/' },
-  { label: 'Categories', value: '/setup/categories' },
-  { label: 'Stock', value: '/stock/products' },
-  { label: 'Suppliers', value: '/setup/suppliers' },
+  { label: 'Categories', value: '/master-data/categories' },
+  { label: 'Inventory', value: '/inventory' },
+  { label: 'Suppliers', value: '/master-data/suppliers' },
   { label: 'POS', value: '/pos' },
-  { label: 'Customers', value: '/setup/customers' },
+  { label: 'Customers', value: '/master-data/customers' },
   { label: 'Sales Report', value: '/reports/sales' },
 ]

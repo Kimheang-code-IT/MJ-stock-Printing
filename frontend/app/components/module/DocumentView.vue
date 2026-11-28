@@ -15,12 +15,7 @@ import { normalizePermissionRows, permissionRowsToFlatKeys } from '~/utils/role/
 import type { AppRolePermissionRow } from '~/types/mj/entities'
 import { documentSequencePreview, documentSequenceTypeLabel, documentSequenceTypeOptions, normalizeDocumentSequenceType } from '~/utils/document-sequences'
 import { apiErrorMessage, apiFieldErrors, camelCaseFieldKey, isApiErrorHandled, registerInlineFieldErrorConsumer } from '~/utils/api/errors'
-import {
-  canHardDeleteRecord,
-  isRecordInactive,
-  statusValueFor,
-  supportsStatusToggle,
-} from '~/utils/module/row-actions'
+import { canHardDeleteRecord } from '~/utils/module/row-actions'
 import {
   moduleDocumentLineActionKey,
   moduleDocumentTabs,
@@ -115,7 +110,9 @@ async function load() {
   if (found) {
     loadingRecord.value = false
     applyLoadedRecord(found)
-    return
+    // Period status can change in another cashier session; refresh before
+    // exposing edit controls on an OPEN document from the local cache.
+    if (module.value.collection !== 'accountingPeriods') return
   }
   // Not in cache: fetch through the repository.
   if (!import.meta.client) {
@@ -152,6 +149,35 @@ const title = computed(() => {
     : String(value || moduleSingular(module.value))
 })
 
+/**
+ * Product UOM tab: every conversion row mirrors the product's Base UOM in its
+ * display column, so the table reads "No | Base UOM | Convert To UOM | Factor"
+ * while the backend keeps ONE base UOM per product.
+ */
+watch(
+  () => {
+    if (module.value?.collection !== 'products') return null
+    const current = model.value as Record<string, unknown> | null
+    if (!current) return null
+    return { baseUomId: current.baseUomId, rows: current.uomConversions }
+  },
+  (state) => {
+    if (!state || !Array.isArray(state.rows)) return
+    const base = store.list('uoms').find(uom => String(uom.id) === String(state.baseUomId || ''))
+    const code = base ? String(base.code || base.name || '') : ''
+    let changed = false
+    const next = (state.rows as Record<string, unknown>[]).map((row) => {
+      if (String(row.baseUom ?? '') === code) return row
+      changed = true
+      return { ...row, baseUom: code }
+    })
+    if (changed && model.value) {
+      model.value = { ...model.value, uomConversions: next } as AppRecord
+    }
+  },
+  { immediate: true },
+)
+
 watch([title, () => module.value, () => model.value.status], () => {
   if (!module.value) return
   setBreadcrumbs([
@@ -175,6 +201,7 @@ watch(
     if (!import.meta.client || collection !== 'products') return
     void store.fetchList('brands')
     void store.fetchList('categories')
+    void store.fetchList('uoms')
   },
   { immediate: true },
 )
@@ -192,14 +219,14 @@ function moduleActionPermission(action: 'create' | 'edit' | 'delete'): string {
 const readOnly = computed(() => {
   if (!module.value) return true
   if (module.value.readOnly) return true
+  if (module.value.collection === 'accountingPeriods' && !isCreate.value && model.value.status === 'CLOSED') return true
   // System Administrator keeps full access locked in the matrix, but the
   // signed-in super-admin can still edit description / other non-permission fields.
   return !auth.canAccessPage(moduleActionPermission(isCreate.value ? 'create' : 'edit'))
 })
-const canMutateRecord = computed(() => Boolean(module.value) && !readOnly.value && !isCreate.value && Boolean(model.value.id))
 const canDeleteRecord = computed(() => {
   if (!module.value || isCreate.value || !model.value.id) return false
-  if (!canHardDeleteRecord(module.value.collection, model.value.status)) return false
+  if (!canHardDeleteRecord(module.value.collection)) return false
   if (module.value.collection === 'roles' && (model.value.isSystem || Number(model.value.userCount || 0) > 0)) return false
   return auth.canAccessPage(moduleActionPermission('delete'))
 })
@@ -211,7 +238,7 @@ const tabs = computed(() => {
     includeRelated: related.value.length > 0,
     readOnlyKeys: module.value.collection === 'documentSequences' && !isCreate.value
       ? ['documentType']
-      : [],
+      : module.value.collection === 'products' && !auth.canAccessPage('stock.adjust') ? ['openingStock'] : [],
   })
   if (module.value.collection !== 'documentSequences') return base
   const typeOptions = documentSequenceTypeOptions(store.list('documentSequences'))
@@ -239,29 +266,11 @@ watch(tabs, (value) => {
 provide(moduleDocumentLineActionKey, () => {})
 
 const moreItems = computed<DropdownMenuItem[][]>(() => {
-  const collection = module.value?.collection
   const items: DropdownMenuItem[] = []
-  if (canMutateRecord.value && supportsStatusToggle(collection)) {
-    const inactive = isRecordInactive(model.value.status)
-    items.push(inactive
-      ? {
-          label: t('core.rowActions.activate'),
-          icon: 'i-lucide-circle-check',
-          color: 'success' as const,
-          onSelect: () => { void setRecordStatus(true) },
-        }
-      : {
-          label: t('core.rowActions.deactivate'),
-          icon: 'i-lucide-circle-off',
-          color: 'warning' as const,
-          onSelect: () => { void setRecordStatus(false) },
-        })
-  }
   if (canDeleteRecord.value) {
     items.push({
       label: t('app.ui.delete'),
       icon: 'i-lucide-trash-2',
-      color: 'error' as const,
       onSelect: () => { void deleteRecord() },
     })
   }
@@ -331,6 +340,12 @@ async function save() {
   clearFieldErrors()
   recalculate()
   const payload = { ...model.value }
+  if (module.value.collection === 'accountingPeriods') {
+    payload.periodName = String(payload.periodName || '').trim()
+    if (String(payload.startDate || '') >= String(payload.endDate || '')) {
+      fieldErrors.endDate = t('app.finance.periodRangeInvalid')
+    }
+  }
   if (module.value.collection === 'documentSequences') {
     payload.documentType = normalizeDocumentSequenceType(payload.documentType)
     payload.prefix = String(payload.prefix || '').trim()
@@ -366,10 +381,46 @@ async function save() {
     if (!fieldErrors[field.key]) fieldErrors[field.key] = t('app.ui.fieldRequired')
   }
   if (module.value.collection === 'products') {
+    const openingStock = Number(payload.openingStock ?? 0)
+    if (!Number.isFinite(openingStock) || openingStock < 0) {
+      fieldErrors.openingStock = 'Opening Stock must be zero or greater.'
+    }
     // Spec §5.9 Pricing: the product sale price is required > 0.
     // (It lives on the product record, edited from the General tab.)
     if (!(Number(payload.salePrice ?? 0) > 0)) {
       fieldErrors.salePrice = t('app.stock.pricePositive')
+    }
+    // UOM tab: conversions need a Base UOM and a unique Convert To UOM per
+    // row; the factor must be positive (1 Base UOM = Factor × Convert To UOM).
+    const conversions = Array.isArray(payload.uomConversions)
+      ? payload.uomConversions as Record<string, unknown>[]
+      : []
+    if (conversions.some(row => row && (row.toUomId || row.factor != null))) {
+      if (!payload.baseUomId) {
+        fieldErrors.baseUomId = 'Select a Base UOM before adding UOM conversions.'
+      }
+      const base = String(payload.baseUomId || '')
+      const seen = new Set<string>()
+      for (const row of conversions) {
+        const to = String(row.toUomId || '')
+        if (!to) {
+          fieldErrors.uomConversions = 'Select the Convert To UOM in every row.'
+          break
+        }
+        if (!(Number(row.factor) > 0)) {
+          fieldErrors.uomConversions = 'The Factor must be greater than zero.'
+          break
+        }
+        if (to === base) {
+          fieldErrors.uomConversions = 'Convert To UOM must differ from the Base UOM.'
+          break
+        }
+        if (seen.has(to)) {
+          fieldErrors.uomConversions = 'Each Convert To UOM can be used only once.'
+          break
+        }
+        seen.add(to)
+      }
     }
   }
   // Validation errors render on the fields themselves — no toast.
@@ -398,28 +449,8 @@ async function save() {
   }
 }
 
-async function setRecordStatus(active: boolean) {
-  if (!module.value || !canMutateRecord.value || saving.value) return
-  const ok = await confirm({ kind: active ? 'activate' : 'deactivate' })
-  if (!ok) return
-  saving.value = true
-  try {
-    const status = statusValueFor(module.value.collection, active)
-    model.value = await store.updateRemote(module.value.collection, String(model.value.id), { status }) as AppRecord
-    originalModel.value = { ...model.value }
-    toast.add({ title: t(active ? 'core.common.activated' : 'core.common.deactivated'), color: 'success' })
-  }
-  finally {
-    saving.value = false
-  }
-}
-
 async function deleteRecord() {
   if (!module.value || !canDeleteRecord.value || saving.value) return
-  if (!canHardDeleteRecord(module.value.collection, model.value.status)) {
-    toast.add({ title: t('core.rowActions.deactivateBeforeDelete'), color: 'warning' })
-    return
-  }
   const ok = await confirm({
     kind: 'delete',
     titleKey: 'core.confirm.deleteTitle',
@@ -483,7 +514,16 @@ async function deleteRecord() {
       @refresh="() => { void load() }"
       @navigate-previous="navigatePrevious"
       @navigate-next="navigateNext"
-    />
+    >
+      <template v-if="module.collection === 'accountingPeriods' && !isCreate && model.status === 'CLOSED'" #after-form>
+        <UAlert
+          color="warning"
+          icon="i-lucide-lock-keyhole"
+          :title="t('api.periodClosedTitle')"
+          :description="t('api.closedPeriodReadOnly')"
+        />
+      </template>
+    </DocumentAppDocumentPage>
   </template>
   <div v-else class="p-6 text-sm text-muted">{{ t('core.states.notFound') }}</div>
 </template>

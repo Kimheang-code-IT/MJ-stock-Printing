@@ -11,12 +11,14 @@ from app.api.deps import (
     require_permission,
 )
 from app.modules.auth.models import User
-from app.modules.delivery.schemas import DeliveryNoteFromSaleCreate
 from app.modules.pos.schemas import (
+    PaymentOut,
+    PaymentReversalRequest,
     SaleCreateRequest,
     SaleReturnRequest,
     SaleUpdateRequest,
 )
+from app.modules.pos.reversal import reverse_payment
 from app.modules.pos.service import POSService, sale_to_out
 
 router = APIRouter(prefix="/pos", tags=["pos"])
@@ -109,22 +111,30 @@ async def return_sale(
     return envelope(await service.return_sale(sale_id, payload, actor=actor))
 
 
-@router.post("/sales/{sale_id}/delivery", status_code=http_status.HTTP_201_CREATED)
-async def create_delivery_note_from_sale(
-    sale_id: UUID,
-    payload: DeliveryNoteFromSaleCreate,
+@router.post("/sale-returns/{return_id}/reverse", status_code=http_status.HTTP_200_OK)
+async def reverse_sale_return(
+    return_id: UUID,
+    payload: PaymentReversalRequest,
     db: AsyncSession = Depends(get_db_session),
-    actor: User = Depends(require_permission("delivery.create")),
+    actor: User = Depends(require_permission("pos.return_reverse")),
 ) -> dict:
-    """POS auto-entry: prefill/create a delivery note from ONE sale (spec
-    §2.1.9). Default lines = every sale line's remaining undelivered qty;
-    phone/location default from the customer. Delegates to the canonical
-    delivery-note create transaction (no stock movement)."""
-    from app.modules.delivery.service import DeliveryNoteService, note_to_out
+    """Reverse Back a recorded sale return: quantities, stock, refund and the
+    customer debt are restored; the return document stays in history."""
+    service = POSService(db)
+    return envelope(await service.reverse_sale_return(return_id, payload, actor=actor))
 
-    service = DeliveryNoteService(db)
-    note = await service.create_from_sale(sale_id, payload, actor=actor)
-    return envelope(note_to_out(note, await service.customer_name(note)))
+
+@router.post("/payments/{payment_id}/reverse", status_code=http_status.HTTP_201_CREATED)
+async def reverse_payment_entry(
+    payment_id: UUID,
+    payload: PaymentReversalRequest,
+    db: AsyncSession = Depends(get_db_session),
+    actor: User = Depends(require_permission("payment.reverse")),
+) -> dict:
+    """Correct an erroneous payment: preserve the original, post one
+    compensating negative entry, restore the outstanding balance atomically."""
+    payment = await reverse_payment(db, payment_id, reason=payload.reason, actor=actor)
+    return envelope(PaymentOut.model_validate(payment))
 
 
 @router.get("/sales/{sale_id}/receipt")

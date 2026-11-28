@@ -2,10 +2,10 @@ import type { ModuleConfig } from '~/config/modules'
 import type { AppRecord } from '~/config/admin-seed'
 
 const CANONICAL_COLLECTION_PATHS: Record<string, string> = {
-  categories: '/setup/categories',
-  products: '/stock/products',
-  suppliers: '/setup/suppliers',
-  customers: '/setup/customers',
+  categories: '/master-data/categories',
+  products: '/inventory',
+  suppliers: '/master-data/suppliers',
+  customers: '/master-data/customers',
   sales: '/reports/sales',
   users: '/administration/users',
   roles: '/administration/roles',

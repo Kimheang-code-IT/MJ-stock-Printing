@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { cartSubtotal, createServiceLine, withAdditionalCharge } from '../app/utils/pos/cart'
 import {
   checkoutChange,
-  checkoutDeliveryFee,
   checkoutDepositTotal,
   checkoutDue,
   checkoutOutstanding,
@@ -10,6 +10,27 @@ import {
 } from '../app/utils/pos/checkout'
 
 describe('POS checkout totals', () => {
+  it('includes one optional charge in invoice, payment and remaining-debt totals', () => {
+    const original = [{ ...createServiceLine('design'), name: 'Design', unitPrice: 100 }]
+    const charged = withAdditionalCharge(original, 12.5, 'Additional charge')
+    const revised = withAdditionalCharge(charged, 15, 'Additional charge')
+    expect(original).toHaveLength(1)
+    expect(revised).toHaveLength(2)
+    expect(revised[1]).toMatchObject({ isService: true, quantity: 1, unitPrice: 15, availableStock: 0 })
+    const total = checkoutSaleNet(cartSubtotal(revised))
+    expect(total).toBe(115)
+    expect(checkoutPaidNow(undefined, total, false)).toBe(115)
+    expect(checkoutOutstanding(total, 100)).toBe(15)
+    expect(cartSubtotal(withAdditionalCharge(revised, undefined, 'Additional charge'))).toBe(100)
+  })
+
+  it('does not retain optional charges cleared to zero or invalid amounts', () => {
+    const lines = withAdditionalCharge([], 5, 'Additional charge')
+    for (const empty of [0, '', -5, Infinity, NaN]) {
+      expect(withAdditionalCharge(lines, empty, 'Additional charge')).toEqual([])
+    }
+  })
+
   it('keeps grand total separate from existing debt payment (USD)', () => {
     // Subtotal 10 → Grand Total 10; deposit 2 must not inflate due.
     const grandTotal = checkoutSaleNet(10, 0)
@@ -24,22 +45,16 @@ describe('POS checkout totals', () => {
     expect(checkoutOutstanding(due, 11)).toBe(0)
   })
 
-  it('builds sale net with delivery; deposit stays off the sale due', () => {
-    const saleNet = checkoutSaleNet(100, 5)
+  it('builds sale net; deposit stays off the sale due', () => {
+    const saleNet = checkoutSaleNet(100, 0)
     const deposit = checkoutDepositTotal([25, 15])
     const due = checkoutDue(saleNet, deposit)
-    expect(saleNet).toBe(105)
+    expect(saleNet).toBe(100)
     expect(deposit).toBe(40)
-    expect(due).toBe(105)
-    expect(checkoutOutstanding(due, 80)).toBe(25)
-    expect(checkoutOutstanding(due, 105)).toBe(0)
-    expect(checkoutChange(200, due)).toBe(95)
-  })
-
-  it('ignores delivery price when Delivery is not checked', () => {
-    expect(checkoutDeliveryFee(false, 12)).toBe(0)
-    expect(checkoutDeliveryFee(true, 12)).toBe(12)
-    expect(checkoutSaleNet(100, checkoutDeliveryFee(false, 12))).toBe(100)
+    expect(due).toBe(100)
+    expect(checkoutOutstanding(due, 80)).toBe(20)
+    expect(checkoutOutstanding(due, 100)).toBe(0)
+    expect(checkoutChange(200, due)).toBe(100)
   })
 
   it('pays the grand total in full when Paid now is untouched (walk-in cash sale)', () => {

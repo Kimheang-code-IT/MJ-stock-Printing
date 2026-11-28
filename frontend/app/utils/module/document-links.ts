@@ -20,7 +20,6 @@ const LINK_RULES: Record<string, Record<string, string>> = {
   supplierDebts: { purchaseNo: '/reports/purchases' },
   saleReturns: { saleNo: '/reports/sales' },
   purchaseReturns: { purchaseNo: '/reports/purchases' },
-  deliveryNotes: { invoiceNo: '/reports/sales' },
 }
 
 /** Stock movement references resolve through the movement type. */
@@ -57,6 +56,9 @@ export function documentDetailHrefFor(
 ): string | null {
   const id = String(row.id || '').trim()
   if (!id) return null
+  if (collection === 'accountingPeriods' && key === 'periodName') {
+    return `/finance/periods/${encodeURIComponent(id)}`
+  }
   if (collection === 'sales' && key === 'saleNo') {
     return `/pos?viewSaleId=${encodeURIComponent(id)}`
   }
@@ -64,7 +66,7 @@ export function documentDetailHrefFor(
     const purchaseNo = String(row.purchaseNo || '').trim()
     const qs = new URLSearchParams({ viewPurchaseId: id })
     if (purchaseNo) qs.set('purchaseNo', purchaseNo)
-    return `/reports/purchases/new?${qs.toString()}`
+    return `/inventory/purchases/new?${qs.toString()}`
   }
   return null
 }

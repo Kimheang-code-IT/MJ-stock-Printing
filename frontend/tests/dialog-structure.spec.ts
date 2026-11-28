@@ -111,7 +111,7 @@ describe('shared dialog structure', () => {
 })
 
 describe('confirmation dialog presets', () => {
-  const requiredKinds: ConfirmKind[] = ['submit', 'save', 'update', 'delete', 'activate', 'deactivate', 'unsaved', 'generic']
+  const requiredKinds: ConfirmKind[] = ['submit', 'save', 'update', 'delete', 'unsaved', 'generic']
 
   it('every confirmation type defines a title, body and primary action', () => {
     for (const kind of requiredKinds) {
@@ -125,8 +125,6 @@ describe('confirmation dialog presets', () => {
 
   it('destructive confirmations use error styling only for the primary action', () => {
     expect(CONFIRM_PRESETS.delete.confirmColor).toBe('error')
-    expect(CONFIRM_PRESETS.deactivate.confirmColor).not.toBe('error')
-    expect(CONFIRM_PRESETS.activate.confirmColor).not.toBe('error')
   })
 
   it('preset i18n keys exist in English and Khmer', () => {
@@ -159,18 +157,17 @@ describe('confirmation dialog i18n copy', () => {
     expect(e.core.confirm.saveDescription).toBe('Do you want to save your changes?')
     expect(e.core.confirm.updateTitle).toBe('Update?')
     expect(e.core.confirm.updateDescription).toBe('Do you want to apply these updates?')
-    expect(e.core.confirm.deactivateTitle).toBe('Deactivate?')
-    expect(e.core.confirm.activateTitle).toBe('Activate?')
   })
 
-  it('provides non-empty Khmer translations for the new confirmations', () => {
+  it('provides non-empty Khmer translations for the confirmations', () => {
     const k = km as unknown as { core: { confirm: Record<string, string> } }
     for (const key of [
-      'activateTitle',
-      'activateDescription',
-      'deactivateTitle',
-      'deactivateDescription',
-      'deactivateSelected',
+      'submitTitle',
+      'submitDescription',
+      'saveTitle',
+      'saveDescription',
+      'updateTitle',
+      'updateDescription',
     ]) {
       const value = k.core.confirm[key]
       expect(typeof value, key).toBe('string')

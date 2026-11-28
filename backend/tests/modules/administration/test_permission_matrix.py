@@ -70,7 +70,7 @@ async def test_role_create_edit_remove_and_unknown(client):
     modules = {entry["module"] for entry in catalog.json()["data"]}
     # The page-oriented matrix maps onto exactly these backend modules.
     assert {
-        "dashboard", "stock", "product", "pos", "delivery", "category",
+        "dashboard", "stock", "product", "pos", "category",
         "brand", "supplier", "customer", "report", "expense", "user", "role",
         "sequence", "audit", "settings",
     } <= modules

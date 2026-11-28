@@ -11,7 +11,7 @@ describe('documentDetailHrefFor', () => {
     expect(documentDetailHrefFor('stockIns', 'purchaseNo', {
       id: 'sti-1',
       purchaseNo: 'STI-000001',
-    })).toBe('/reports/purchases/new?viewPurchaseId=sti-1&purchaseNo=STI-000001')
+    })).toBe('/inventory/purchases/new?viewPurchaseId=sti-1&purchaseNo=STI-000001')
   })
 
   it('returns null for unrelated columns', () => {

@@ -295,6 +295,10 @@ class AuthService:
         except RateLimited:
             return {"message": _GENERIC_RESET_MESSAGE, "channel": "telegram"}
 
+        from app.shared.telegram.delivery import password_reset_enabled
+
+        if not await password_reset_enabled(self.session):
+            return {"message": _GENERIC_RESET_MESSAGE, "channel": "telegram"}
         user = await self.users.get_by_email(email)
         if user is None:
             return {"message": _GENERIC_RESET_MESSAGE, "channel": "telegram"}

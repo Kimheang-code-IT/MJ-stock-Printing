@@ -86,7 +86,7 @@ async def test_sale_notification_sent_after_commit(client, captured_sends, db_se
     assert sale["invoice_no"] in text
     # Receipt-style card: emoji + bold title, products section, HTML parse mode.
     assert "New Checkout Completed" in text
-    assert text.startswith("\U0001f9fe")
+    assert '🧾' in text and '<pre>' not in text and '├──' in text
     assert "Products:" in text
     assert "Notify Widget" in text
     # No invoice files/PDFs — text only.
@@ -141,8 +141,8 @@ async def test_khr_sale_notification_keeps_currency(client, captured_sends, db_s
 
 
 @pytest.mark.asyncio
-async def test_debt_sale_does_not_notify(client, captured_sends, db_session):
-    """Debt sales notify through customer debt payments instead (spec §3.6.2)."""
+async def test_debt_sale_notifies_with_deposit_and_debt(client, captured_sends, db_session):
+    """Credit checkout sends one sale tree; collections are separate events."""
     headers = await admin_headers(client)
     product = await make_stocked_product(client, headers, sku="TG-4", name="Debt Notify Widget")
     customer = await make_customer(client, headers, code="TG-C-1", name="TG Customer")
@@ -159,7 +159,9 @@ async def test_debt_sale_does_not_notify(client, captured_sends, db_session):
         headers=headers,
     )
     assert response.status_code == 201, response.text
-    assert captured_sends == []
+    assert len(captured_sends) == 1
+    assert 'Paid: $5.00' in captured_sends[0][1]
+    assert 'Debt: $15.00' in captured_sends[0][1]
 
 
 @pytest.mark.asyncio
@@ -213,7 +215,8 @@ async def test_debt_payment_notification_sent(client, captured_sends, db_session
         headers=headers,
     )
     assert sale.status_code == 201, sale.text
-    assert captured_sends == []  # sale itself: no notify (debt sale)
+    assert len(captured_sends) == 1  # credit checkout has its own sale tree
+    captured_sends.clear()
     debt_sale = sale.json()["data"]
 
     debts = await client.get(f"/api/v1/customers/{customer['id']}/debts", headers=headers)
@@ -314,19 +317,16 @@ async def test_daily_summary_format_separates_currencies():
             "purchases": {"USD": {"count": 1, "total": "100.00"}},
             "customer_debt_total": "12.00",
             "supplier_debt_total": "0.00",
-            "delivered_count": 4,
-            "pending_delivery_count": 2,
             "out_of_stock_count": 1,
         }
     )
     assert "Daily Summary" in text
     assert "Sales: 5" in text
-    assert "USD Sales: 45.00" in text
-    assert "KHR Sales: 82000.00" in text
+    assert "USD: $45.00" in text
+    assert "KHR: ៛82000.00" in text
     assert "Purchases: 1" in text
-    assert "USD Purchases: 100.00" in text
-    assert "Customer debt outstanding: 12.00" in text
-    assert "Pending deliveries: 2" in text
+    assert "USD: $100.00" in text
+    assert "Customer debt outstanding" in text and "USD: $12.00" in text
     assert "Out-of-stock products: 1" in text
     # Never a blind USD+KHR sum.
     assert "82045" not in text
@@ -406,7 +406,7 @@ def test_sale_formatter_renders_fields_in_app_timezone():
     assert "Invoice ID: INV-000001" in text
     assert "Date: 2026-09-04 19:00:00" in text  # UTC+07 conversion
     assert "Customer: Dara" in text
-    assert "<b>Total: $30.00</b>" in text
+    assert "Total: $30.00" in text and '│   ├──' in text
     assert "Paid: $30.00" in text
     assert "Payment: Cash" in text
     assert "By: Sok" in text
@@ -435,7 +435,7 @@ def test_purchase_formatter_renders_fields():
     assert "Stock In Received" in text
     assert "Document: STI-000001" in text
     assert "Supplier: Angkor Wholesale" in text
-    assert "<b>Total: \u17db410000.00</b>" in text
+    assert "Total: \u17db410000.00" in text and '<pre>' not in text
     assert "By: Sok" in text
 
 
@@ -468,3 +468,134 @@ def test_formatters_render_khmer_labels_and_products():
     assert "\u1791\u17c6\u1793\u17b7\u1789:" in text
     # Decimals are trimmed in product rows.
     assert "Paracetamol 2 @ $5.00 = $10.00" in text
+
+
+async def test_daily_summary_local_leap_day_confirmed_purchases_and_currency_debts(client, db_session, monkeypatch):
+    from datetime import date
+    from app.shared.telegram import service as notifications
+
+    original_setting = notifications.get_setting_value
+
+    async def local_setting(session, group, key, default=None):
+        if (group, key) == ('system', 'timezone'):
+            return 'Asia/Phnom_Penh'
+        return await original_setting(session, group, key, default)
+
+    monkeypatch.setattr(notifications, 'get_setting_value', local_setting)
+    headers = await admin_headers(client)
+    product = await make_stocked_product(client, headers, sku='TG-LEAP', name='Local day product', qty='20')
+    customer = await make_customer(client, headers, code='TG-LEAP-C', name='Local day customer')
+    supplier = (await client.post('/api/v1/suppliers', headers=headers, json={'name': 'Local day supplier'})).json()['data']
+    day = date(2032, 2, 29)
+    baseline = await notifications.daily_summary_totals(db_session, day=day)
+    for stamp, currency, method in (
+        ('2032-02-28T16:59:59Z', 'USD', 'CASH'),
+        ('2032-02-28T17:00:00Z', 'USD', 'CUSTOMER_DEBT'),
+        ('2032-02-29T16:59:59Z', 'KHR', 'CUSTOMER_DEBT'),
+        ('2032-02-29T17:00:00Z', 'USD', 'CASH'),
+    ):
+        response = await client.post('/api/v1/pos/sales', headers=headers, json={
+            'sale_date': stamp, 'customer_id': customer['id'], 'payment_method': method,
+            'currency': currency, 'exchange_rate': '4100' if currency == 'KHR' else '1',
+            'amount_received': '0' if method == 'CUSTOMER_DEBT' else '10',
+            'items': [{'product_id': product['id'], 'quantity': '1'}],
+        })
+        assert response.status_code == 201, response.text
+    for currency, quantity, cost in (('USD', '2', '3'), ('KHR', '1', '12300')):
+        response = await client.post('/api/v1/stock/in', headers=headers, json={
+            'transaction_date': '2032-02-28T17:00:00Z', 'supplier_id': supplier['id'], 'paid_amount': '0',
+            'currency': currency, 'exchange_rate': '4100' if currency == 'KHR' else '1',
+            'items': [{'product_id': product['id'], 'quantity': quantity, 'unit_cost': cost}],
+        })
+        assert response.status_code == 201, response.text
+    draft = await client.post('/api/v1/stock/in/drafts', headers=headers, json={
+        'transaction_date': '2032-02-28T17:00:00Z', 'supplier_id': supplier['id'],
+        'items': [{'product_id': product['id'], 'quantity': '1', 'unit_cost': '100'}],
+    })
+    assert draft.status_code == 201, draft.text
+    summary = await notifications.daily_summary_totals(db_session, day=day)
+    assert summary['sales'] == {'USD': {'count': 1, 'total': '10.00'}, 'KHR': {'count': 1, 'total': '41000.00'}}
+    assert summary['purchases'] == {'USD': {'count': 1, 'total': '6.00'}, 'KHR': {'count': 1, 'total': '12300.00'}}
+    for key, expected in (('customer_debt_by_currency', {'USD': 10, 'KHR': 41000}),
+                          ('supplier_debt_by_currency', {'USD': 6, 'KHR': 12300})):
+        for currency, amount in expected.items():
+            assert Decimal(summary[key].get(currency, '0')) - Decimal(baseline[key].get(currency, '0')) == amount
+
+
+async def test_purchase_draft_confirmation_notifies_once_on_replay(client, captured_sends, db_session):
+    headers = await admin_headers(client)
+    product = await make_stocked_product(client, headers, sku='TG-DRAFT', name='Draft notification product')
+    await _enable(db_session, 'purchase_enabled')
+    draft = await client.post('/api/v1/stock/in/drafts', headers=headers, json={
+        'paid_amount': '4', 'items': [{'product_id': product['id'], 'quantity': '2', 'unit_cost': '2'}],
+    })
+    assert draft.status_code == 201, draft.text
+    assert captured_sends == []
+    path = f"/api/v1/stock/in/{draft.json()['data']['id']}/confirm"
+    for _ in range(2):
+        response = await client.post(path, headers=headers, json={})
+        assert response.status_code == 200, response.text
+    assert len(captured_sends) == 1
+    assert 'Stock In Received' in captured_sends[0][1] and '├──' in captured_sends[0][1]
+
+
+@pytest.mark.parametrize('kind', ['sale', 'purchase'])
+async def test_notification_is_not_resent_for_idempotent_post_retry(client, captured_sends, db_session, kind):
+    from uuid import uuid4
+
+    headers = await admin_headers(client)
+    product = await make_stocked_product(client, headers, sku=f'TG-REPLAY-{kind}', name='Replay notification product')
+    await _enable(db_session, 'sale_enabled' if kind == 'sale' else 'purchase_enabled')
+    payload = {'idempotency_key': uuid4().hex, 'items': [{'product_id': product['id'], 'quantity': '1'}]}
+    if kind == 'sale':
+        path = '/api/v1/pos/sales'
+        payload.update(payment_method='CASH', amount_received='10')
+    else:
+        path = '/api/v1/stock/in'
+        payload['paid_amount'] = '2'
+        payload['items'][0]['unit_cost'] = '2'
+    first = await client.post(path, headers=headers, json=payload)
+    second = await client.post(path, headers=headers, json=payload)
+    assert first.status_code == second.status_code == 201
+    assert first.json()['data']['id'] == second.json()['data']['id']
+    assert len(captured_sends) == 1
+
+
+@pytest.mark.parametrize('invalid', ['25:00', '12:99', '7:30', '', 'tomorrow'])
+async def test_daily_summary_setting_rejects_invalid_clock_time(client, invalid):
+    headers = await admin_headers(client)
+    response = await client.patch('/api/v1/admin/settings', headers=headers, json={
+        'values': {'telegram': {'daily_summary_time': invalid}},
+    })
+    assert response.status_code == 422, response.text
+    assert 'telegram.daily_summary_time' in response.json()['detail']['field_errors']
+
+
+async def test_reset_switch_prevents_delivery_and_enabled_reset_is_private(client, db_session, monkeypatch):
+    from sqlalchemy import select
+    from app.modules.auth.models import User
+
+    headers = await admin_headers(client)
+    admin = await db_session.scalar(select(User).where(User.email == 'admin@gmail.com'))
+    previous = admin.telegram_chat_id
+    admin.telegram_chat_id = 'private-reset-chat'
+    await db_session.commit()
+    deliveries = []
+
+    def capture(chat_id, code, **kwargs):
+        deliveries.append(chat_id)
+        return True
+
+    monkeypatch.setattr('app.shared.telegram.queue_reset_code_delivery', capture)
+    try:
+        await _enable(db_session, 'enable_password_reset', False)
+        response = await client.post('/api/v1/auth/forgot-password', json={'email': admin.email})
+        assert response.status_code == 200 and deliveries == []
+        await _enable(db_session, 'enable_password_reset', True)
+        await _enable(db_session, 'chat_id', 'business-group')
+        response = await client.post('/api/v1/auth/forgot-password', json={'email': admin.email})
+        assert response.status_code == 200
+        assert deliveries == ['private-reset-chat']
+    finally:
+        admin.telegram_chat_id = previous
+        await db_session.commit()

@@ -31,7 +31,7 @@ async def test_category_crud_flow(client):
     assert dup.status_code == 409
 
     patched = await client.patch(
-        f"/api/v1/categories/{category['id']}", json={"name": "Soft Drinks", "status": "ACTIVE"}, headers=headers
+        f"/api/v1/categories/{category['id']}", json={"name": "Soft Drinks"}, headers=headers
     )
     assert patched.status_code == 200
     assert patched.json()["data"]["name"] == "Soft Drinks"
@@ -40,11 +40,7 @@ async def test_category_crud_flow(client):
     assert listing.status_code == 200
     assert listing.json()["meta"]["total"] >= 1
 
-    active_blocked = await client.delete(f"/api/v1/categories/{category['id']}", headers=headers)
-    assert active_blocked.status_code == 409
-    assert "deactivate" in active_blocked.json()["detail"]["message"].lower()
-
-    deleted = await deactivate_then_delete(client, headers, f"/api/v1/categories/{category['id']}")
+    deleted = await client.delete(f"/api/v1/categories/{category['id']}", headers=headers)
     assert deleted.status_code == 200
 
     missing = await client.get(f"/api/v1/categories/{category['id']}", headers=headers)
@@ -63,7 +59,7 @@ async def test_category_requires_code(client):
     assert blank.status_code == 422, blank.text
 
     created = await client.post(
-        "/api/v1/categories", json={"code": "REQ-1", "name": "With Code", "status": "ACTIVE"}, headers=headers
+        "/api/v1/categories", json={"code": "REQ-1", "name": "With Code"}, headers=headers
     )
     assert created.status_code == 201, created.text
     assert created.json()["data"]["code"] == "REQ-1"
@@ -93,6 +89,5 @@ async def test_category_delete_blocked_when_products_exist(client):
     assert blocked.status_code == 409
 
     await deactivate_then_delete(client, headers, f"/api/v1/products/{product.json()['data']['id']}")
-    await client.patch(f"/api/v1/categories/{category['id']}", json={"status": "INACTIVE"}, headers=headers)
     unblocked = await client.delete(f"/api/v1/categories/{category['id']}", headers=headers)
     assert unblocked.status_code == 200

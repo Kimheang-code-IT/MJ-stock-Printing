@@ -30,10 +30,10 @@ function moduleFixture(overrides: Partial<ModuleConfig> = {}): ModuleConfig {
 describe('product document tabs (spec §5.9)', () => {
   const productModule = stockModules.find(item => item.collection === 'products')!
 
-  it('has exactly General — no Barcode, Pricing, Batches or Expire tab', () => {
+  it('has General + UOM Conversion tabs — no Barcode, Batches or Expire tab', () => {
     const tabs = moduleDocumentTabs(productModule)
-    expect(tabs.map(tab => tab.id)).toEqual(['general'])
-    expect(tabs.map(tab => tab.labelKey)).toEqual(['app.stock.tabGeneral'])
+    expect(tabs.map(tab => tab.id)).toEqual(['general', 'uomConversions'])
+    expect(tabs.map(tab => tab.labelKey)).toEqual(['app.stock.tabGeneral', 'app.tables.uomConversions'])
   })
 
   it('keeps General to identity fields + the editable sale price', () => {
@@ -43,6 +43,7 @@ describe('product document tabs (spec §5.9)', () => {
     expect(generalKeys).toContain('name')
     expect(generalKeys).toContain('categoryId')
     expect(generalKeys).toContain('supplierId')
+    expect(generalKeys).toContain('openingStock')
     // Cost Price and Current Stock are not editable document fields.
     expect(generalKeys).not.toContain('costPrice')
     expect(generalKeys).not.toContain('quantity')
@@ -58,6 +59,15 @@ describe('product document tabs (spec §5.9)', () => {
     expect(salePriceField?.required).toBe(true)
   })
 
+  it('supports an editable opening quantity and permission-based read-only display', () => {
+    const opening = (readOnlyKeys: string[] = []) => moduleDocumentTabs(productModule, { readOnlyKeys })
+      .flatMap(tab => tab.sections).flatMap(section => section.fields).find(field => field.key === 'openingStock')
+    expect(opening()?.type).toBe('number')
+    expect(opening()?.meta).toMatchObject({ min: 0, step: 0.0001, fractionDigits: 4 })
+    expect(opening()?.readOnly).toBe(false)
+    expect(opening(['openingStock'])?.readOnly).toBe(true)
+  })
+
   it('hides the Stock Costing toggles and the read-only Expire Date', () => {
     const tabs = moduleDocumentTabs(productModule)
     const general = tabs[0]!
@@ -69,9 +79,9 @@ describe('product document tabs (spec §5.9)', () => {
     expect(keys).not.toContain('expiryDate')
   })
 
-  it('create mode keeps only the General tab', () => {
+  it('create mode keeps the General and UOM Conversion tabs', () => {
     const tabs = moduleDocumentTabs(productModule, { isCreate: true })
-    expect(tabs.map(tab => tab.id)).toEqual(['general'])
+    expect(tabs.map(tab => tab.id)).toEqual(['general', 'uomConversions'])
 
     const sections = tabs.flatMap(tab => tab.sections)
     expect(sections.some(section => section.id === 'stock-expire')).toBe(false)
@@ -81,6 +91,9 @@ describe('product document tabs (spec §5.9)', () => {
     expect(keys).not.toContain('barcode')
     expect(keys).not.toContain('expiryDate')
     expect(keys).not.toContain('trackBatch')
+    // The UOM tab carries the Base UOM selector + conversion line table.
+    expect(keys).toContain('baseUomId')
+    expect(keys).toContain('uomConversions')
     // Editable create inputs stay.
     expect(keys).toContain('name')
     expect(keys).toContain('salePrice')

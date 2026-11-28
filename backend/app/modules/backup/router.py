@@ -1,12 +1,13 @@
-"""Google Sheets backup API (`/api/v1/backups/*`)."""
+"""Local backup API (`/api/v1/backups/*`) — same paths and response keys as
+the legacy Google Sheets feature so the SPA Settings card keeps working."""
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import envelope, get_db_session, require_permission
 from app.modules.auth.models import User
 from app.modules.backup import service as backup_service
-from app.modules.backup.schemas import BackupRestoreRequest, BackupRunRequest
+from app.modules.backup.schemas import BackupRestoreRequest
 
 router = APIRouter(prefix="/backups", tags=["backups"])
 
@@ -21,16 +22,13 @@ async def backup_status(
 
 @router.get("/jobs")
 async def list_backup_jobs(
-    page: int = Query(default=1, ge=1),
-    limit: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db_session),
     actor: User = Depends(require_permission("settings.view")),
 ) -> dict:
-    from app.modules.backup.repository import BackupRepository
     from app.shared.pagination.params import list_meta
 
-    jobs, total = await BackupRepository(db).list_jobs(page=page, limit=limit)
-    return envelope([backup_service.job_to_dict(job) for job in jobs], list_meta(page, limit, total))
+    backups = await backup_service.list_local_backups()
+    return envelope(backups, list_meta(1, max(len(backups), 1), len(backups)))
 
 
 @router.post("/test-connection")
@@ -38,33 +36,17 @@ async def test_backup_connection(
     db: AsyncSession = Depends(get_db_session),
     actor: User = Depends(require_permission("backup.run")),
 ) -> dict:
-    """Validate the stored credentials without backing anything up."""
-    from app.modules.backup.sheets import SheetsError
-
-    config = await backup_service.load_config(db)
-    if not config.configured:
-        return envelope(
-            {"status": "disabled", "message": "Add a spreadsheet ID and service-account key first."}
-        )
-    try:
-        client = backup_service.build_client(config)
-        tabs = await client.list_tabs()
-    except SheetsError as exc:
-        return envelope({"status": "failed", "message": str(exc)})
-    return envelope(
-        {"status": "connected", "message": f"Connected. {len(tabs)} tab(s) found."}
-    )
+    """Prove pg_dump/pg_restore exist and the database answers a ping."""
+    return envelope(await backup_service.test_backup_connection())
 
 
 @router.post("/run")
 async def run_backup_now(
-    payload: BackupRunRequest | None = None,
     db: AsyncSession = Depends(get_db_session),
     actor: User = Depends(require_permission("backup.run")),
 ) -> dict:
-    """Run a manual backup immediately (in the request's own session)."""
-    tables = (payload.tables if payload else None) or None
-    return envelope(await backup_service.run_backup(db, trigger="MANUAL", tables=tables))
+    """Run a manual local backup immediately (verified + rotated, keep 3)."""
+    return envelope(await backup_service.run_backup(db, trigger="MANUAL"))
 
 
 @router.post("/restore")
@@ -73,11 +55,18 @@ async def restore_backup_data(
     db: AsyncSession = Depends(get_db_session),
     actor: User = Depends(require_permission("backup.restore")),
 ) -> dict:
-    """Restore spreadsheet rows into the database (upsert by primary key)."""
-    result = await backup_service.restore_backup(
-        db,
-        tables=payload.tables,
-        dry_run=payload.dry_run,
-        confirm=payload.confirm,
-    )
-    return envelope(result)
+    """Restore is never applied automatically.
+
+    ``dry_run`` (default) verifies the newest local dump by listing its tables.
+    ``confirm=True`` is refused for a running database — use the documented
+    manual restore procedure instead (stop the API, then ``pg_restore``).
+    """
+    if getattr(payload, "confirm", False):
+        result = await backup_service.verify_latest_backup()
+        result["automatic_restore"] = False
+        result["message"] = (
+            "Automatic restore over the running database is disabled. "
+            "Use the documented manual restore procedure."
+        )
+        return envelope(result)
+    return envelope(await backup_service.verify_latest_backup())

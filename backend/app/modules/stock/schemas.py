@@ -1,11 +1,28 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+class ProductUomPriceInput(BaseModel):
+    """One alternative UOM row on a product (conversion to the base UOM)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    uom_id: UUID = Field(validation_alias=AliasChoices("uom_id", "uomId"))
+    factor_to_base: Decimal = Field(
+        default=Decimal("1"), gt=0, validation_alias=AliasChoices("factor_to_base", "factorToBase")
+    )
+    sale_price: Decimal = Field(
+        default=Decimal("0.00"), ge=0, validation_alias=AliasChoices("sale_price", "salePrice")
+    )
+    is_default_sale: bool = Field(
+        default=False, validation_alias=AliasChoices("is_default_sale", "isDefaultSale")
+    )
+
 
 class ProductCreate(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -18,12 +35,27 @@ class ProductCreate(BaseModel):
     supplier_id: UUID | None = Field(
         default=None, validation_alias=AliasChoices("supplier_id", "supplierId")
     )
+    # UOM setup (spec 2.1.3): base unit stock is stored in, plus optional
+    # default purchase / sale units and alternative UOM price rows.
+    base_uom_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("base_uom_id", "baseUomId")
+    )
+    purchase_uom_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("purchase_uom_id", "purchaseUomId")
+    )
+    sale_uom_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("sale_uom_id", "saleUomId")
+    )
+    uom_prices: list["ProductUomPriceInput"] = Field(
+        default_factory=list, validation_alias=AliasChoices("uom_prices", "uomPrices")
+    )
     cost_price: Decimal = Field(default=Decimal("0.00"), ge=0)
     selling_price: Decimal = Field(
         gt=0,
         validation_alias=AliasChoices("selling_price", "salePrice"),
     )
     minimum_stock: Decimal = Field(default=Decimal("0"), ge=0)
+    opening_stock: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=4)
     image_object_key: str | None = Field(default=None, max_length=500)
     status: str = Field(default="ACTIVE", pattern="^(ACTIVE|INACTIVE)$")
     note: str | None = None
@@ -43,6 +75,18 @@ class ProductUpdate(BaseModel):
     supplier_id: UUID | None = Field(
         default=None, validation_alias=AliasChoices("supplier_id", "supplierId")
     )
+    base_uom_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("base_uom_id", "baseUomId")
+    )
+    purchase_uom_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("purchase_uom_id", "purchaseUomId")
+    )
+    sale_uom_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("sale_uom_id", "saleUomId")
+    )
+    uom_prices: list["ProductUomPriceInput"] | None = Field(
+        default=None, validation_alias=AliasChoices("uom_prices", "uomPrices")
+    )
     cost_price: Decimal | None = Field(default=None, ge=0)
     # The UI sends salePrice; POS charges this price directly.
     selling_price: Decimal | None = Field(
@@ -51,6 +95,7 @@ class ProductUpdate(BaseModel):
         validation_alias=AliasChoices("selling_price", "salePrice"),
     )
     minimum_stock: Decimal | None = Field(default=None, ge=0)
+    opening_stock: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
     image_object_key: str | None = Field(default=None, max_length=500)
     status: str | None = Field(default=None, pattern="^(ACTIVE|INACTIVE)$")
     note: str | None = None
@@ -67,13 +112,31 @@ class ProductUpdate(BaseModel):
 class StockInItem(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    product_id: UUID
+    # A purchase line is either a stock product or a manual SERVICE row
+    # (description + amount only — no stock movement). Services send
+    # product_id=None with a description.
+    product_id: UUID | None = Field(
+        default=None, validation_alias=AliasChoices("product_id", "productId")
+    )
     quantity: Decimal = Field(gt=0)
     unit_cost: Decimal = Field(ge=0)
+    # Service row: free-text description shown on the document and reports.
+    description: str | None = Field(
+        default=None, max_length=255, validation_alias=AliasChoices("description")
+    )
     # Sold-by-area purchase line: when both are given the received quantity
     # becomes height x width (m²), mirroring the POS sale line.
     height: Decimal | None = Field(default=None, gt=0)
     width: Decimal | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _service_shape(self) -> "StockInItem":
+        if self.product_id is None:
+            if not (self.description or "").strip():
+                raise ValueError("Service lines require a description")
+            if self.height is not None or self.width is not None:
+                raise ValueError("Service lines cannot carry height/width")
+        return self
 
 class StockInRequest(BaseModel):
     """POST /stock/in — Stock In = purchase (spec 2.1.x).
@@ -108,6 +171,27 @@ class StockInRequest(BaseModel):
         gt=0,
         validation_alias=AliasChoices("exchange_rate", "exchangeRate"),
     )
+    # Client-generated retry key: repeating the same purchase confirmation
+    # with the same key returns the original document instead of double-
+    # receiving stock.
+    idempotency_key: str | None = Field(
+        default=None,
+        max_length=64,
+        validation_alias=AliasChoices("idempotency_key", "idempotencyKey"),
+    )
+    # Cross-currency tender (1 USD = X KHR): the money may be handed over in
+    # the other currency. paid_amount stays in the document currency; these
+    # record what actually moved.
+    payment_currency: str | None = Field(
+        default=None,
+        pattern="^(USD|KHR)$",
+        validation_alias=AliasChoices("payment_currency", "paymentCurrency"),
+    )
+    tendered_amount: Decimal | None = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices("tendered_amount", "tenderedAmount"),
+    )
     items: list[StockInItem] = Field(min_length=1, validation_alias=AliasChoices("items", "lines"))
 
 class StockInUpdateRequest(BaseModel):
@@ -116,6 +200,7 @@ class StockInUpdateRequest(BaseModel):
     The original received quantities are reversed (compensating
     PURCHASE_RETURN movement) before the new lines are received. The supplier
     and immutable payments stay; the outstanding supplier debt is recalculated.
+    The same body edits a DRAFT (no posting at all).
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -134,7 +219,50 @@ class StockInUpdateRequest(BaseModel):
         gt=0,
         validation_alias=AliasChoices("exchange_rate", "exchangeRate"),
     )
+    # Draft-only intended payment (ignored once a document is CONFIRMED).
+    paid_amount: Decimal = Field(
+        default=Decimal("0"), ge=0, validation_alias=AliasChoices("paid_amount", "paidAmount")
+    )
+    payment_method: str = Field(
+        default="CASH", validation_alias=AliasChoices("payment_method", "paymentMethod")
+    )
     items: list[StockInItem] = Field(min_length=1, validation_alias=AliasChoices("items", "lines"))
+
+
+class StockInConfirmRequest(BaseModel):
+    """POST /stock/in/{id}/confirm — post a DRAFT purchase exactly once.
+
+    Every field is optional: the draft's stored intent is used unless the
+    operator overrides it at confirmation time."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    transaction_date: datetime | None = None
+    reference_no: str | None = Field(default=None, max_length=100)
+    note: str | None = None
+    paid_amount: Decimal | None = Field(
+        default=None, ge=0, validation_alias=AliasChoices("paid_amount", "paidAmount")
+    )
+    payment_method: str | None = Field(
+        default=None, validation_alias=AliasChoices("payment_method", "paymentMethod")
+    )
+    payment_currency: str | None = Field(
+        default=None,
+        pattern="^(USD|KHR)$",
+        validation_alias=AliasChoices("payment_currency", "paymentCurrency"),
+    )
+    tendered_amount: Decimal | None = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices("tendered_amount", "tenderedAmount"),
+    )
+
+
+class PurchaseCancelRequest(BaseModel):
+    """POST /stock/in/{id}/cancel — cancel a DRAFT with a mandatory reason."""
+
+    reason: str = Field(min_length=1, max_length=1000)
+
 
 class AdjustmentItem(BaseModel):
     product_id: UUID
@@ -183,6 +311,12 @@ class PurchaseReturnRequest(BaseModel):
     )
     return_date: datetime | None = None
 
+class ReturnReversalRequest(BaseModel):
+    """POST /stock/purchase-returns/{id}/reverse — Reverse Back a recorded
+    purchase return (mandatory reason; the return stays in history)."""
+
+    reason: str = Field(min_length=1, max_length=1000)
+
 class PurchaseReturnItemOut(BaseModel):
     id: UUID
     stock_transaction_item_id: UUID
@@ -203,14 +337,19 @@ class PurchaseReturnOut(BaseModel):
     debt_reduction: Decimal = Decimal("0.00")
     credit_amount: Decimal = Decimal("0.00")
     reason: str
+    # Reverse Back audit snapshot (NULL until the return is reversed).
+    reversed_at: datetime | None = None
+    reversal_reason: str | None = None
     items: list[PurchaseReturnItemOut]
 
 class OperationItemOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    product_id: UUID
+    product_id: UUID | None = None
     product_name: str | None = None
+    # Service row: the free-text description stands in for the product name.
+    description: str | None = None
     sku: str | None = None
     quantity: Decimal
     unit_cost: Decimal
@@ -238,6 +377,7 @@ class StockOperationOut(BaseModel):
     exchange_rate: Decimal = Decimal("1")
     debt_created: bool = False
     debt_id: UUID | None = None
+    cancel_reason: str | None = None
     items: list[OperationItemOut]
 
 class QuickStockOperationRequest(BaseModel):

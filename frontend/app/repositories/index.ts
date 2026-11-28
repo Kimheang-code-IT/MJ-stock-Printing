@@ -1,6 +1,5 @@
 import type { AppConfigRepository, AppInfoRepository, StorageRepository } from '~/repositories/contracts/settings'
 import type {
-  DeliveryCommandRepository,
   EntityRepository,
   FinanceRepository,
   PosCommandRepository,
@@ -9,7 +8,6 @@ import type {
 } from '~/repositories/contracts/entities'
 import { createHttpAppConfigRepository, createHttpAppInfoRepository } from '~/repositories/http/settings'
 import { createHttpStorageRepository } from '~/repositories/http/settings-storage'
-import { createHttpDeliveryRepository } from '~/repositories/http/delivery'
 import {
   createHttpEntityRepository,
   createHttpFinanceRepository,
@@ -24,7 +22,6 @@ let storageRepo: StorageRepository
 let entityRepo: EntityRepository
 let stockQueryRepo: StockQueryRepository
 let posCommandRepo: PosCommandRepository
-let deliveryCommandRepo: DeliveryCommandRepository
 let financeRepo: FinanceRepository
 let searchRepo: SearchRepository
 let initialized = false
@@ -38,7 +35,6 @@ function ensureRepositories() {
   entityRepo = createHttpEntityRepository()
   stockQueryRepo = createHttpStockQueryRepository()
   posCommandRepo = createHttpPosCommandRepository()
-  deliveryCommandRepo = createHttpDeliveryRepository()
   financeRepo = createHttpFinanceRepository()
   searchRepo = createHttpSearchRepository()
 }
@@ -62,11 +58,6 @@ export function useStockQueries(): StockQueryRepository {
 export function usePosCommands(): PosCommandRepository {
   ensureRepositories()
   return posCommandRepo!
-}
-
-export function useDeliveryCommands(): DeliveryCommandRepository {
-  ensureRepositories()
-  return deliveryCommandRepo!
 }
 
 export function useFinanceRepository(): FinanceRepository {

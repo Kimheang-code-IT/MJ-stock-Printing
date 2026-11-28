@@ -9,12 +9,8 @@ export type CheckoutDebtRow = Record<string, unknown> & {
   paymentMethod: string
 }
 
-export function checkoutDeliveryFee(needsDelivery: boolean, deliveryPrice: number) {
-  if (!needsDelivery) return 0
-  return roundMoney(Math.max(0, Number(deliveryPrice) || 0))
-}
-
-/** Subtotal + delivery — the current sale only (never includes old debts). */
+/** Subtotal + delivery — the current sale only (never includes old debts).
+ *  Delivery fee input was removed 2026-11; legacy invoices keep the column. */
 export function checkoutSaleNet(subtotal: number, deliveryPrice = 0) {
   return roundMoney(Math.max(0, subtotal + deliveryPrice))
 }

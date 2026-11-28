@@ -20,7 +20,7 @@ const { t } = useI18n()
 </script>
 
 <template>
-  <section class="flex min-h-0 min-w-0 w-full flex-1 flex-col gap-2 lg:w-[45%] lg:flex-none">
+  <section class="flex min-h-0 min-w-0 w-full flex-1 flex-col gap-2 lg:w-auto lg:flex-[7]">
     <div class="flex flex-col gap-2 sm:flex-row">
       <UInput
         :model-value="search"
@@ -47,7 +47,7 @@ const { t } = useI18n()
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto rounded-sm bg-muted/40 p-2">
-      <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+      <div class="grid grid-cols-3 gap-2">
         <PosProductCard
           v-for="row in products"
           :key="String(row.id)"

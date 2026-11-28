@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatMoney } from '~/composables/module/useModule'
 import type { PosCartLine } from '~/utils/pos/cart'
-import { cartSubtotal, lineAreaM2, lineNet } from '~/utils/pos/cart'
+import { cartSubtotal, lineAreaM2, lineMaxQuantity, lineNet } from '~/utils/pos/cart'
 
 const props = withDefaults(defineProps<{
   cart: PosCartLine[]
@@ -19,9 +19,12 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   changeQty: [productId: string, delta: number]
+  addService: []
+  updateDescription: [productId: string, value: string]
   updateDimensions: [productId: string, height: number | undefined, width: number | undefined]
   updatePrice: [productId: string, unitPrice: number]
   updateSaleCurrency: [value: 'USD' | 'KHR']
+  selectUom: [productId: string, uomId: string]
   remove: [productId: string]
   clear: []
   back: []
@@ -59,7 +62,7 @@ function onPriceInput(line: PosCartLine, value: unknown) {
 </script>
 
 <template>
-  <section class="flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-default lg:w-[55%] lg:flex-none lg:border-l lg:border-default">
+  <section class="flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden bg-default lg:w-auto lg:flex-[13] lg:border-l lg:border-default">
     <div class="flex items-center justify-between border-b border-default px-3 py-2.5">
       <div class="flex items-center gap-2">
         <h2 class="text-sm font-semibold">
@@ -86,14 +89,26 @@ function onPriceInput(line: PosCartLine, value: unknown) {
           />
         </UFieldGroup>
       </div>
-      <UButton
-        size="xs"
-        color="neutral"
-        variant="ghost"
-        :disabled="!cart.length || disabled"
-        :label="t('app.pos.clearCart')"
-        @click="emit('clear')"
-      />
+      <div class="flex items-center gap-1">
+        <!-- Manual service line: description + amount, no product/stock. -->
+        <UButton
+          size="xs"
+          color="primary"
+          variant="soft"
+          icon="i-lucide-plus"
+          :label="t('app.pos.addService')"
+          :disabled="disabled || returnMode"
+          @click="emit('addService')"
+        />
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          :disabled="!cart.length || disabled"
+          :label="t('app.pos.clearCart')"
+          @click="emit('clear')"
+        />
+      </div>
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto">
@@ -102,7 +117,7 @@ function onPriceInput(line: PosCartLine, value: unknown) {
         <span class="size-9 shrink-0" />
         <span class="min-w-0 flex-1">{{ t('app.pos.product') }}</span>
         <span class="w-40 shrink-0 text-center">{{ t('app.pos.height') }} / {{ t('app.pos.width') }}</span>
-        <span class="w-14 shrink-0 text-center">{{ t('app.pos.areaM2') }}</span>
+        <span v-if="!returnMode" class="w-14 shrink-0 text-center">{{ t('app.pos.areaM2') }}</span>
         <span class="w-32 shrink-0 text-right">{{ t('app.pos.unitPrice') }}</span>
         <span class="w-28 shrink-0 text-center">{{ t('app.pos.qty') }}</span>
         <span class="w-28 shrink-0 text-right">{{ t('app.pos.amount') }}</span>
@@ -115,30 +130,61 @@ function onPriceInput(line: PosCartLine, value: unknown) {
         :key="line.productId"
         class="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-default px-2 py-2"
       >
-        <div class="size-9 shrink-0 overflow-hidden rounded-sm bg-elevated">
-          <img
-            v-if="line.imageUrl"
-            :src="line.imageUrl"
-            :alt="line.name"
-            class="h-full w-full object-cover"
-          >
-          <div
-            v-else
-            class="flex h-full w-full items-center justify-center text-muted"
-          >
-            <UIcon
-              name="i-lucide-package"
-              class="size-4 opacity-40"
-            />
+        <div class="relative size-9 shrink-0 overflow-visible">
+          <div class="size-9 overflow-hidden rounded-sm bg-elevated">
+            <img
+              v-if="line.imageUrl"
+              :src="line.imageUrl"
+              :alt="line.name"
+              class="h-full w-full object-cover"
+            >
+            <div
+              v-else
+              class="flex h-full w-full items-center justify-center text-muted"
+            >
+              <UIcon
+                :name="line.isService ? 'i-lucide-wrench' : 'i-lucide-package'"
+                class="size-4 opacity-40"
+              />
+            </div>
           </div>
         </div>
 
-        <p class="min-w-0 flex-1 truncate text-sm font-medium">
+        <!-- Manual SERVICE line: the description is typed straight in the row. -->
+        <UInput
+          v-if="line.isService"
+          :model-value="line.name"
+          size="sm"
+          class="min-w-48 flex-1"
+          :placeholder="t('app.pos.serviceDescription')"
+          :aria-label="t('app.pos.serviceDescription')"
+          :disabled="disabled || returnMode"
+          @update:model-value="value => emit('updateDescription', line.productId, String(value))"
+        />
+        <p v-else class="min-w-0 flex-1 truncate text-sm font-medium">
           {{ line.name }}
+          <!-- Dynamic UOM select: sell in ANY of the product's units (base +
+               conversions) straight from the cart line. -->
+          <USelect
+            v-if="!returnMode && !disabled && lineArea(line) == null && (line.availableUoms?.length || 0) > 1"
+            :model-value="line.uomId || line.availableUoms?.[0]?.uomId"
+            :items="(line.availableUoms || []).map(uom => ({
+              label: uom.symbol ? `${uom.code} (${uom.symbol})` : uom.code,
+              value: uom.uomId,
+            }))"
+            size="xs"
+            class="ms-1 w-32 align-middle"
+            :aria-label="t('app.pos.changeUom')"
+            @update:model-value="value => emit('selectUom', line.productId, String(value))"
+          />
+          <span
+            v-else-if="line.uomCode"
+            class="ms-1 rounded-sm bg-elevated px-1 py-0.5 align-middle text-[10px] font-medium text-muted"
+          >{{ line.uomSymbol || line.uomCode }}</span>
         </p>
 
-        <!-- Sold-by-area: Height × Width (metres) → billed m². -->
-        <div class="flex w-40 shrink-0 items-center justify-center gap-1">
+        <!-- Sold-by-area: Height × Width (metres) → billed m². Services have none. -->
+        <div v-if="!line.isService" class="flex w-40 shrink-0 items-center justify-center gap-1">
           <UInput
             :model-value="line.height"
             type="number"
@@ -162,7 +208,7 @@ function onPriceInput(line: PosCartLine, value: unknown) {
             @update:model-value="onDimensionInput(line, 'width', $event)"
           />
         </div>
-        <span class="w-14 shrink-0 text-center text-sm tabular-nums">
+        <span v-if="!returnMode && !line.isService" class="w-14 shrink-0 text-center text-sm tabular-nums">
           {{ lineArea(line) == null ? '—' : lineArea(line) }}
         </span>
 
@@ -180,9 +226,13 @@ function onPriceInput(line: PosCartLine, value: unknown) {
           @update:model-value="onPriceInput(line, $event)"
         />
 
-        <!-- Quantity: area lines are derived from H × W; others use the stepper. -->
+        <!-- Quantity: area lines are derived from H × W; services are 1 unit;
+             other lines use the stepper. -->
         <div class="flex w-28 shrink-0 items-center justify-center">
-          <template v-if="lineArea(line) != null">
+          <template v-if="line.isService && !returnMode">
+            <span class="text-sm font-medium tabular-nums">1</span>
+          </template>
+          <template v-else-if="lineArea(line) != null">
             <span class="text-sm font-medium tabular-nums">{{ line.quantity }}</span>
           </template>
           <template v-else>
@@ -202,7 +252,7 @@ function onPriceInput(line: PosCartLine, value: unknown) {
               variant="solid"
               icon="i-lucide-plus"
               square
-              :disabled="disabled || line.quantity >= line.availableStock"
+              :disabled="disabled || line.quantity >= lineMaxQuantity(line)"
               @click="emit('changeQty', line.productId, 1)"
             />
           </template>

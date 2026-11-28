@@ -60,10 +60,7 @@ async def test_customer_delete_blocked_by_sale_history_then_deactivate(client):
 
     blocked = await client.delete(f"/api/v1/customers/{customer['id']}", headers=headers)
     assert blocked.status_code == 409
-    assert "deactivate" in blocked.json()["detail"]["message"].lower()
-
-    deactivated = await client.patch(
-        f"/api/v1/customers/{customer['id']}", json={"status": "INACTIVE"}, headers=headers
-    )
-    assert deactivated.status_code == 200
-    assert deactivated.json()["data"]["status"] == "INACTIVE"
+    # Setup records have no active/inactive lifecycle: a referenced customer
+    # can no longer be "deactivated" — deletion stays blocked until the debt
+    # is fully paid and the rows are removed at the end of the test above.
+    assert "delete" in blocked.json()["detail"]["message"].lower()

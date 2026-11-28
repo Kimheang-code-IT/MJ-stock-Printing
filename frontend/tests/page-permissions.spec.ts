@@ -32,13 +32,19 @@ describe('page access registry', () => {
     expect(ROUTE_PERMISSION).toEqual(
       Object.fromEntries(PAGE_PERMISSIONS.map(page => [page.path, page.permission])),
     )
-    expect(ROUTE_PERMISSION['/reports/customer-debts']).toBe('report.customer_debt')
-    expect(ROUTE_PERMISSION['/stock/products']).toBe('stock.view')
+    expect(ROUTE_PERMISSION['/finance/receivables']).toBe('report.customer_debt')
+    expect(ROUTE_PERMISSION['/finance/payments']).toBe('report.finance')
+    expect(ROUTE_PERMISSION['/inventory']).toBe('stock.view')
     expect(ROUTE_PERMISSION['/pos']).toBe('pos.access')
   })
 })
 
 describe('setFlatPermission (Page access toggles)', () => {
+  it('grants Accounting Period Create independently of Settings and implies its page access', () => {
+    const rows = setFlatPermission([], 'accounting_period.create', true)
+    expect(permissionRowsToFlatKeys(rows)).toEqual(['accounting_period.create', 'report.finance'])
+    expect(permissionRowsToFlatKeys(setFlatPermission(rows, 'report.finance', false))).not.toContain('accounting_period.create')
+  })
   it('adds a code and implies the module view when the module has one', () => {
     const rows = setFlatPermission([], 'supplier.debt.pay', true)
     const keys = permissionRowsToFlatKeys(rows)

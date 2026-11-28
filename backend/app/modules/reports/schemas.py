@@ -52,6 +52,7 @@ class PurchaseReportRow(BaseModel):
     document_no: str
     transaction_date: datetime
     supplier_name: str | None
+    supplier_id: UUID | None = None
     product_name: str
     # Legacy internal code: nullable since 0021 (barcode is operational).
     sku: str | None = None
@@ -68,6 +69,13 @@ class PurchaseReportRow(BaseModel):
     paid_amount: Decimal
     remaining_debt: Decimal
     status: str
+    # Draft lifecycle status (docs/04): DRAFT / CONFIRMED / CANCELLED — the
+    # `status` field above is the PAYMENT status for confirmed documents.
+    document_status: str | None = None
+    cancel_reason: str | None = None
+    # Draft intent (docs/04 §draft UI): planned payment, never posted.
+    draft_paid_amount: Decimal | None = None
+    draft_payment_method: str | None = None
     # Document currency + saved rate (returns keep the stored snapshot).
     currency: str = "USD"
     exchange_rate: Decimal = Decimal("1")
@@ -238,6 +246,9 @@ class SaleReturnRow(BaseModel):
     restocked_quantity: Decimal = Decimal("0")
     reason: str
     user_name: str | None
+    # Reverse Back audit snapshot (NULL until the return is reversed).
+    reversed_at: datetime | None = None
+    reversal_reason: str | None = None
 
 
 class PurchaseReturnRow(BaseModel):
@@ -255,3 +266,35 @@ class PurchaseReturnRow(BaseModel):
     credit_amount: Decimal = Decimal("0")
     reason: str
     user_name: str | None
+    # Reverse Back audit snapshot (NULL until the return is reversed).
+    reversed_at: datetime | None = None
+    reversal_reason: str | None = None
+
+
+class PaymentLedgerRow(BaseModel):
+    """One immutable payment row for the Finance → Payments ledger (spec §5).
+
+    Sale payments, customer/supplier debt payments, sale-return refunds and
+    supplier-return credits all appear here — one row per tender, with the
+    frozen tender currency and KHR-per-USD rate."""
+
+    id: UUID
+    payment_no: str
+    payment_date: datetime
+    payment_type: str
+    payment_method: str
+    amount: Decimal
+    currency: str | None = None
+    exchange_rate: Decimal | None = None
+    document_currency: str | None = None
+    tendered_currency: str | None = None
+    tendered_amount: Decimal | None = None
+    reversal_of_id: UUID | None = None
+    reversed_at: datetime | None = None
+    reversal_reason: str | None = None
+    reference_no: str | None = None
+    customer_name: str | None = None
+    supplier_name: str | None = None
+    sale_invoice_no: str | None = None
+    note: str | None = None
+    user_name: str | None = None

@@ -14,6 +14,7 @@ describe('telegram notifications settings (Administration → Settings)', () => 
   it('exposes the Telegram Notifications section with every approved toggle', () => {
     const keys = notificationFields.map(field => field.key)
     expect(keys).toEqual([
+      'telegram.passwordResetEnabled',
       'telegram.saleNotificationsEnabled',
       'telegram.purchaseNotificationsEnabled',
       'telegram.dailySummaryEnabled',
@@ -22,6 +23,7 @@ describe('telegram notifications settings (Administration → Settings)', () => 
     ])
     const byKey = new Map(notificationFields.map(field => [field.key, field]))
     for (const key of [
+      'telegram.passwordResetEnabled',
       'telegram.saleNotificationsEnabled',
       'telegram.purchaseNotificationsEnabled',
       'telegram.dailySummaryEnabled',

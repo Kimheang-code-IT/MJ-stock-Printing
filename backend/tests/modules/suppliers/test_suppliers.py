@@ -69,11 +69,5 @@ async def test_supplier_delete_blocked_by_purchase_history_then_deactivate(clien
 
     blocked = await client.delete(f"/api/v1/suppliers/{supplier['id']}", headers=headers)
     assert blocked.status_code == 409
-    assert "deactivate" in blocked.json()["detail"]["message"].lower()
-
-    # The supplier remains deactivatable, so business history stays intact.
-    deactivated = await client.patch(
-        f"/api/v1/suppliers/{supplier['id']}", json={"status": "INACTIVE"}, headers=headers
-    )
-    assert deactivated.status_code == 200
-    assert deactivated.json()["data"]["status"] == "INACTIVE"
+    # No active/inactive lifecycle: deletion stays blocked while history exists.
+    assert "delete" in blocked.json()["detail"]["message"].lower()

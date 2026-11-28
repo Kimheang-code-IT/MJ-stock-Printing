@@ -4,6 +4,7 @@ import { h, type Component } from 'vue'
 import { CommonAppInputDate, CommonAppMoneyField, UButton, UCheckbox, UDropdownMenu, UIcon, UInput, UInputMenu, UInputNumber, USelect } from '#components'
 import type { ModuleLineColumn, ModuleTable } from '~/config/modules'
 import { useModuleLabel } from '~/composables/module/useModule'
+import { useAppDataStore } from '~/stores/app-data'
 import type { DatePickerGranularity } from '~/utils/date-picker'
 import { fileTableRowBy, fileTableRowCreated, fileTableRowName, filePreviewHref, revokeFilePreview, useFileAttachments } from '~/utils/module/attachments'
 import { fileTypeIcon } from '~/utils/file-icon'
@@ -36,6 +37,20 @@ const emit = defineEmits<{
 }>()
 
 const { t, te } = useI18n()
+const appData = useAppDataStore()
+
+/** Select options sourced from a loaded entity collection (e.g. UOMs). */
+function collectionSelectItems(collection: string): Array<{ label: string, value: string }> {
+  return appData.list(collection).map((row) => {
+    const code = String(row.code ?? '').trim()
+    const symbol = String(row.symbol ?? '').trim()
+    const name = String(row.name ?? '').trim()
+    const label = [code && symbol ? `${code} (${symbol})` : (code || symbol), name]
+      .filter(Boolean)
+      .join(' — ')
+    return { label: label || String(row.id), value: String(row.id) }
+  })
+}
 
 const currencyOptions = [
   { value: 'USD' as const, symbol: '$', labelKey: 'app.pos.currencyUsd' },
@@ -299,6 +314,14 @@ function addRow() {
       if (!(inline.key in blank)) blank[inline.key] = 0
     }
   }
+  if (props.table.key === 'uomPrices') {
+    blank.factorToBase = 1
+    blank.salePrice = 0
+    blank.isDefaultSale = 'false'
+  }
+  if (props.table.key === 'uomConversions') {
+    blank.factor = 1
+  }
   if (props.table.key === 'containerRequirements') {
     blank.quantity = 1
     blank.actualQuantity = 0
@@ -392,9 +415,14 @@ const columns = computed<TableColumn<Record<string, unknown>>[]>(() => {
           const resolvedItems = typeof column.optionItems === 'function'
             ? column.optionItems(row.original)
             : column.optionItems
-          const items = resolvedItems?.length
-            ? resolvedItems
-            : (column.options || []).filter(Boolean).map(option => ({ label: option, value: option }))
+          const collectionItems = column.optionsCollection
+            ? collectionSelectItems(column.optionsCollection)
+            : []
+          const items = collectionItems.length
+            ? collectionItems
+            : (resolvedItems?.length
+                ? resolvedItems
+                : (column.options || []).filter(Boolean).map(option => ({ label: option, value: option })))
           if (column.searchable) {
             // Searchable picker (e.g. product by name): UInputMenu with value-key.
             return h(TableInputMenu, {
@@ -481,7 +509,6 @@ const columns = computed<TableColumn<Record<string, unknown>>[]>(() => {
         actions.push({
           label: t('actions.delete'),
           icon: 'i-lucide-trash-2',
-          color: 'error',
           onSelect: () => removeRow(Number(row.original._rowIndex || 0)),
         })
         return h(TableMenu, {

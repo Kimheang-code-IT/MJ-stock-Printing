@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError, ValidationError
 from app.modules.auth.models import User
-from app.modules.stock.models import StockMovement
+from app.modules.stock.models import StockMovement, StockTransactionItem
+from app.modules.pos.models import SaleItem
 from app.shared.pagination.params import parse_date_range
 
 # kind -> movement types. Every canonical movement type maps to exactly one
@@ -60,6 +61,7 @@ async def product_history(
     end: str | None,
     page: int,
     limit: int,
+    hide_returns: bool = False,
 ) -> tuple[list[dict], int]:
     """Compact, paginated stock-history rows for one product."""
     movement_types = movement_kind_types(kind)
@@ -67,6 +69,25 @@ async def product_history(
     conditions = [StockMovement.product_id == product_id]
     if movement_types:
         conditions.append(StockMovement.movement_type.in_(movement_types))
+    if hide_returns and kind in ("stock_in", "stock_out"):
+        for reference in ("sale_return", "purchase_return", "sale_return_reversal", "purchase_return_reversal"):
+            conditions.append(StockMovement.reference_type.is_distinct_from(reference))
+        conditions.append(StockMovement.movement_type.not_in(("SALE_RETURN", "PURCHASE_RETURN")))
+        # Keep an original product movement while any matching line is retained.
+        # Reversal restores returned_quantity, making the original visible again.
+        for model, document_key, reference in (
+            (SaleItem, SaleItem.sale_id, "sale"),
+            (StockTransactionItem, StockTransactionItem.stock_transaction_id, "stock_transaction"),
+        ):
+            matching = select(model.id).where(
+                document_key == StockMovement.reference_id,
+                model.product_id == StockMovement.product_id,
+            )
+            conditions.append(~and_(
+                StockMovement.reference_type == reference,
+                matching.exists(),
+                ~matching.where(model.returned_quantity < model.quantity).exists(),
+            ))
     start_at, end_at = parse_date_range(start, end)
     if start_at is not None:
         conditions.append(StockMovement.created_at >= start_at)

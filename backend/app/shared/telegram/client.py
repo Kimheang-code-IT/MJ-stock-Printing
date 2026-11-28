@@ -68,5 +68,6 @@ async def send_message(
             logger.error("Telegram sendMessage failed: HTTP %s", response.status_code)
             return False
     except httpx.HTTPError as exc:
-        logger.error("Telegram sendMessage error: %s", exc)
+        # HTTP exceptions can contain the Bot API URL, including its token.
+        logger.error("Telegram sendMessage request failed (%s)", type(exc).__name__)
         return False

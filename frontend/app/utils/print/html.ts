@@ -8,33 +8,54 @@ export function escapeHtml(value: unknown): string {
     .replace(/'/g, '&#39;')
 }
 
-/** Print paper sizes offered by the POS invoice chooser (spec: A4 or A5). */
-export type PrintPaperSize = 'A4' | 'A5'
+/** Invoice paper size — A4 only (business decision 2026-11; A5 removed). */
+export type PrintPaperSize = 'A4'
 
-/** Hidden-iframe dimensions per paper size (portrait). */
+/** Shared geometry for item columns and the aligned totals amount boxes. */
+const INVOICE_PRICE_WIDTH = 8
+const INVOICE_AMOUNT_WIDTH = 15
+
+/** Hidden-iframe dimensions (A4 portrait). */
 export const PRINT_IFRAME_SIZES: Record<PrintPaperSize, { width: string, height: string }> = {
   A4: { width: '210mm', height: '297mm' },
-  A5: { width: '148mm', height: '210mm' },
 }
 
-/** Khmer-first stack so invoice Khmer (and Latin) use a Khmer font, not Arial. */
-const PRINT_FONT_STACK = '"Khmer OS Content", "Khmer OS", "Noto Sans Khmer", "Hanuman", sans-serif'
-
-/** Load Khmer fonts inside the print iframe (main app fonts are not inherited). */
-export const PRINT_FONT_LINKS = `<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Khmer:wght@400;600;700&display=swap" rel="stylesheet">`
+/**
+ * Bundled Khmer font first so print/PDF never depends on the cashier's
+ * installed fonts or on a remote Google Fonts request. Hanuman (SIL OFL) is
+ * vendored under `public/fonts` and covers Khmer + Latin in one family, which
+ * is also what the backend PDF exporter embeds.
+ */
+const PRINT_FONT_STACK = '"Hanuman", "Khmer OS Content", "Khmer OS", "Noto Sans Khmer", sans-serif'
 
 /**
- * Print paper metrics. There is **one** invoice style; A5 is the same style
- * scaled down (px metrics × scalePx) on a smaller printable area. Each size
- * also carries its own mm layout budget so filler rows are computed for that
- * exact paper — never one hardcoded row count for both.
+ * Local @font-face rules for the print iframe. The iframe does not inherit the
+ * app's font faces, and offline/private-LAN printers must not need the network.
+ */
+export const PRINT_FONT_FACES = `
+@font-face {
+  font-family: "Hanuman";
+  src: url("/fonts/Hanuman-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hanuman";
+  src: url("/fonts/Hanuman-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}`
+
+/**
+ * Print paper metrics (A4 only). The style carries its own mm layout budget
+ * so filler rows are computed for the exact paper — never a hardcoded row
+ * count.
  */
 export const PAPER_STYLES: Record<PrintPaperSize, {
-  page: 'A4' | 'A5'
+  page: 'A4'
   marginMm: number
-  /** px metric scale (A5 keeps the A4 look, slightly smaller to stay legible). */
   scalePx: number
   /** Printable height after @page margins (mm). */
   printableMm: number
@@ -55,23 +76,11 @@ export const PAPER_STYLES: Record<PrintPaperSize, {
     marginMm: 8,
     scalePx: 1,
     printableMm: 281,
-    rowMm: 8.5,
+    rowMm: 6.5,
     tableHeadMm: 14,
-    headerMm: 90,
-    footerMm: 82,
+    headerMm: 85,
+    footerMm: 88,
     safetyMm: 5,
-  },
-  // A5: 210mm page − 2 × 6mm margins. Independent budget from A4.
-  A5: {
-    page: 'A5',
-    marginMm: 6,
-    scalePx: 0.8,
-    printableMm: 198,
-    rowMm: 6.8,
-    tableHeadMm: 11,
-    headerMm: 63,
-    footerMm: 58,
-    safetyMm: 4,
   },
 }
 
@@ -96,8 +105,8 @@ export function printPageCss(size: PrintPaperSize): string {
   const style = PAPER_STYLES[size]
   const px = (value: number) => `${Math.round(value * style.scalePx * 100) / 100}px`
   const pad = `${px(BASE_PX.padY)} ${px(BASE_PX.padX)}`
-  return `
-@page { size: ${style.page}; margin: ${style.marginMm}mm; }
+  return `${PRINT_FONT_FACES}
+@page { size: ${style.page} portrait; margin: ${style.marginMm}mm; }
 html, body, table, th, td, p, span, strong {
   margin: 0;
   font-family: ${PRINT_FONT_STACK};
@@ -124,6 +133,13 @@ html, body {
   break-after: auto;
   page-break-after: auto;
 }
+/* Purchases flow over additional portrait sheets instead of clipping posted
+   lines/totals at the invoice renderer's fixed-height page boundary. */
+.invoice-page.purchase-document {
+  height: auto;
+  min-height: ${style.printableMm - style.safetyMm}mm;
+  overflow: visible;
+}
 .page-number {
   position: absolute;
   top: 0;
@@ -131,41 +147,52 @@ html, body {
   font-size: ${px(BASE_PX.font - 2)};
   font-weight: 400;
 }
-/* Letterhead: equal side columns keep the company block truly centred even
-   when a logo is present only on the left, like the supplied invoice form.
-   A thin rule closes the header before the customer / invoice info block. */
+/* Balanced side columns center the title/details on the physical sheet;
+   the logo remains centered in the left-hand zone of the reference form. */
 .inv-letterhead {
   display: grid;
-  grid-template-columns: 24% 52% 24%;
+  grid-template-columns: 20% 60% 20%;
+  grid-template-rows: 76px auto;
+  row-gap: ${px(4)};
   align-items: center;
-  height: ${px(108)};
+  min-height: ${px(132)};
   margin: ${px(8)} 0 ${px(12)};
   padding-bottom: ${px(8)};
-  border-bottom: 1px solid #000;
 }
 .inv-logo {
+  grid-column: 1;
+  grid-row: 1;
   width: 100%;
-  padding-right: ${px(10)};
+  box-sizing: border-box;
+  padding: 0 ${px(8)};
 }
 .inv-logo img {
   display: block;
   width: 100%;
-  max-height: ${px(108)};
+  max-height: ${px(76)};
   object-fit: contain;
-  object-position: left center;
+  object-position: center;
 }
 .inv-company {
   grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
   text-align: center;
 }
 .inv-company-name {
+  grid-column: 2;
+  grid-row: 1;
+  text-align: center;
   font-size: ${px(BASE_PX.title + 6)};
   font-weight: 700;
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 .inv-company-line {
   font-size: ${px(BASE_PX.font - 1)};
   line-height: 1.35;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 /* Customer block (left) + invoice meta (right). */
 .inv-info {
@@ -175,17 +202,24 @@ html, body {
   margin: 0 ${px(2)} ${px(14)};
 }
 .inv-info-left {
-  flex: 1 1 57%;
+  flex: 0 1 55%;
   font-size: ${px(BASE_PX.font)};
   line-height: 1.5;
 }
 .inv-info-right {
-  flex: 0 1 41%;
+  flex: 1 1 45%;
+  display: grid;
+  grid-template-columns: 32% 68%;
   text-align: left;
   font-size: ${px(BASE_PX.font)};
   line-height: 1.5;
 }
 .inv-info p { margin: 0 0 2px; }
+.inv-field { display: grid; grid-template-columns: 48% 52%; margin-bottom: 3px; align-items: start; }
+.inv-document-meta .inv-field { grid-template-columns: 48% 52%; }
+.inv-field strong { font-weight: 400; overflow-wrap: anywhere; padding-left: 4px; }
+.inv-field small, .inv-summary small, .signs small { display: block; font: 11px/1.4 Georgia, "Times New Roman", serif; }
+.inv-document-meta { padding-left: 8px; }
 /* Field names read as the underlined captions on the supplied invoice form. */
 .inv-label { font-weight: 400; text-decoration: underline; text-underline-offset: 2px; }
 .inv-info strong { font-weight: 700; }
@@ -262,12 +296,26 @@ td.product { text-align: center; font-weight: 600; word-wrap: break-word; overfl
 /* Product lines: slightly taller + bigger for easier reading, still compact
    enough that the page-1 budget holds many rows. */
 table.lines th, table.lines td {
-  padding: ${px(BASE_PX.padY + 3)} ${px(BASE_PX.padX)};
+  padding: ${px(BASE_PX.padY)} ${px(BASE_PX.padX)};
   font-size: ${px(BASE_PX.font + 1)};
 }
 table.lines thead th {
   padding: ${px(2)} ${px(BASE_PX.padX)};
   line-height: 1.15;
+}
+table.lines thead th span {
+  display: block;
+  font-size: ${px(BASE_PX.font - 3)};
+  font-weight: 400;
+}
+.purchase-document table.lines thead th {
+  font-size: ${px(BASE_PX.font - 1)};
+  overflow-wrap: anywhere;
+}
+.purchase-document table.lines td.num {
+  font-size: ${px(BASE_PX.font - 1)};
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 table.lines thead .head-en th {
   font-size: ${px(BASE_PX.font - 2)};
@@ -291,8 +339,8 @@ tr.empty.stretch td {
 .col-width { width: 6.5%; }
 .col-area { width: 6.5%; }
 .col-qty { width: 6.5%; }
-.col-price { width: 8%; }
-.col-amount { width: 15%; }
+.col-price { width: ${INVOICE_PRICE_WIDTH}%; }
+.col-amount { width: ${INVOICE_AMOUNT_WIDTH}%; }
 /* Totals + signatures are one atomic block: never split, never orphaned
    onto an extra page. Short sales keep them on page 1 (filler rows reserve
    the space); long sales push the whole block to the last page. */
@@ -301,9 +349,10 @@ tr.empty.stretch td {
   page-break-inside: avoid;
 }
 .totals { margin: 0; width: 100%; }
-/* Reference totals box: right-aligned label/amount grid under the lines. */
+/* The amount half spans Unit Price + Amount exactly; its label sits left. */
 table.inv-summary {
-  width: 25%;
+  width: ${(INVOICE_PRICE_WIDTH + INVOICE_AMOUNT_WIDTH) * 2}%;
+  flex: none;
   table-layout: fixed;
   border-collapse: collapse;
 }
@@ -315,6 +364,8 @@ table.inv-summary {
 }
 .inv-thanks {
   flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
   padding: ${px(18)} ${px(26)} 0;
   font-size: ${px(BASE_PX.font)};
   line-height: 1.55;
@@ -325,14 +376,12 @@ table.inv-summary td {
   vertical-align: middle;
   border: 0.5px solid #000;
 }
-table.inv-summary td.label { text-align: left; font-weight: 400; }
-table.inv-summary td.num { text-align: right; white-space: nowrap; }
+table.inv-summary td.label { text-align: right; font-weight: 400; border: 0; width: 50%; }
+table.inv-summary td.num { text-align: right; white-space: nowrap; width: 50%; }
 table.inv-summary tr.grand td.label {
   font-weight: 700;
-  border-top: 0.5px solid #000;
 }
-table.inv-summary tr.grand td.label span { margin-right: 8px; }
-table.inv-summary tr.grand td.label strong { float: right; }
+table.inv-summary tr.grand td.num { font-weight: 700; }
 .signs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -343,13 +392,42 @@ table.inv-summary tr.grand td.label strong { float: right; }
 }
 .signs .sign { min-width: 0; }
 .signs .line {
-  border-top: 0.5px solid #000;
   margin: 28px auto 6px;
   width: 85%;
 }
 .signs p { margin: 0; font-weight: 700; }
 .note { margin-top: 8px; }
 `
+}
+
+/** Absolute URL for a logo asset so it resolves inside the print iframe. */
+export function absoluteAssetUrl(url?: string): string {
+  const raw = String(url || '').trim()
+  if (!raw) return ''
+  if (/^(https?:|data:|blob:)/i.test(raw)) return raw
+  if (typeof window !== 'undefined' && raw.startsWith('/')) return `${window.location.origin}${raw}`
+  return raw
+}
+
+/**
+ * Full standalone HTML document for a print payload. Used by the hidden print
+ * iframe AND by the on-screen preview, so the preview is byte-identical to what
+ * the printer receives (docs/03: preview and print share one renderer).
+ */
+export function buildPrintDocumentHtml(
+  html: string,
+  options?: { title?: string, paperSize?: PrintPaperSize, css?: string },
+): string {
+  const paperSize = options?.paperSize ?? 'A4'
+  return `<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="utf-8">
+  <title>${escapeHtml(options?.title ?? 'Print')}</title>
+  <style>${options?.css ?? printPageCss(paperSize)}</style>
+</head>
+<body>${html}</body>
+</html>`
 }
 
 /**
@@ -402,16 +480,7 @@ export function printHtmlDocument(
 
     frameWindow.addEventListener('afterprint', finish, { once: true })
     frameDoc.open()
-    frameDoc.write(`<!DOCTYPE html>
-<html lang="km">
-<head>
-  <meta charset="utf-8">
-  <title>${escapeHtml(title)}</title>
-  ${PRINT_FONT_LINKS}
-  <style>${options?.css ?? printPageCss(paperSize)}</style>
-</head>
-<body>${html}</body>
-</html>`)
+    frameDoc.write(buildPrintDocumentHtml(html, { title, paperSize, css: options?.css }))
     frameDoc.close()
 
     const trigger = () => {

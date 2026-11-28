@@ -1,5 +1,5 @@
 import type { ModuleField, ModuleConfig } from './modules'
-import { ACTIVE_STATUS } from './shared-options'
+import { PAYMENT_METHODS, PAYMENT_METHOD_FILTER_OPTIONS } from './pos-options'
 
 /**
  * Stock & POS master-data and report modules. Registered into the
@@ -32,7 +32,7 @@ function createModule(partial: Omit<ModuleConfig, 'canCreate' | 'titleKm' | 'sin
   return {
     ...partial,
     // An explicit canCreate wins (e.g. Purchase Report is a read-only list
-    // whose Create routes to the full-page /reports/purchases/new document).
+    // whose Create routes to the full-page /inventory/purchases/new document).
     canCreate: partial.canCreate ?? (partial.readOnly ? false : true),
     kind: partial.kind || 'standard',
     titleKm: partial.titleKm || partial.title,
@@ -41,25 +41,19 @@ function createModule(partial: Omit<ModuleConfig, 'canCreate' | 'titleKm' | 'sin
   }
 }
 
-const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Payment', 'Bank Transfer', 'Credit'] as const
-// Canonical tender values the backend records on sale payments (and that the
-// grouped Sales Report rows expose), so the toolbar filter can match them.
-const SALE_PAYMENT_METHODS = ['CASH', 'BANK_QR', 'CUSTOMER_DEBT'] as const
 const SALE_STATUS = ['Paid', 'Partial', 'Unpaid', 'Returned'] as const
 const DEBT_STATUS = ['UNPAID', 'PARTIAL', 'PAID'] as const
-const STOCK_MOVEMENT_TYPES = [
-  'Stock In',
-  'Sale',
-  'Sale Return',
-  'Purchase Return',
-  'Damage',
-  'Expiry',
+const UOM_CATEGORIES = [
+  { label: 'Quantity', value: 'QUANTITY' },
+  { label: 'Weight', value: 'WEIGHT' },
+  { label: 'Length', value: 'LENGTH' },
+  { label: 'Area', value: 'AREA' },
+  { label: 'Volume', value: 'VOLUME' },
 ] as const
-const ACTIVE_INACTIVE = ACTIVE_STATUS
 
 export const stockModules: ModuleConfig[] = [
   createModule({
-    path: '/setup/categories',
+    path: '/master-data/categories',
     title: 'Categories',
     singular: 'Category',
     description: 'Product categories used to group stock items.',
@@ -74,20 +68,16 @@ export const stockModules: ModuleConfig[] = [
       col('name', 'Name'),
       col('description', 'Description'),
       col('productCount', 'Products'),
-      col('status', 'Status'),
     ],
     fields: [
       f('name', 'Name', 'General Information', 'text', undefined, { required: true }),
       f('code', 'Code', 'General Information', 'text', undefined, { required: true, help: 'Unique short code for this record.' }),
       f('description', 'Description', 'General Information', 'textarea', undefined, { colSpan: 2 }),
-      f('status', 'Status', 'Status', 'select', ACTIVE_INACTIVE, { required: true }),
     ],
-    filters: [
-      f('status', 'Status', '', 'select', ACTIVE_INACTIVE),
-    ],
+    filters: [],
   }),
   createModule({
-    path: '/setup/brands',
+    path: '/master-data/brands',
     title: 'Brands',
     singular: 'Brand',
     description: 'Product brands used to group stock items by manufacturer.',
@@ -102,21 +92,45 @@ export const stockModules: ModuleConfig[] = [
       col('name', 'Name'),
       col('description', 'Description'),
       col('productCount', 'Products'),
-      col('status', 'Status'),
     ],
     fields: [
       f('name', 'Brand Name', 'General Information', 'text', undefined, { required: true }),
       f('code', 'Code', 'General Information', 'text', undefined, { required: true, help: 'Unique short code for this record.' }),
       f('description', 'Description', 'General Information', 'textarea', undefined, { colSpan: 2 }),
-      f('status', 'Status', 'Status', 'select', ACTIVE_INACTIVE, { required: true }),
+    ],
+    filters: [],
+  }),
+  createModule({
+    path: '/master-data/uoms',
+    title: 'Units of Measure',
+    singular: 'Unit of Measure',
+    description: 'Measurement units by category with a base unit, conversion factor and decimal precision.',
+    icon: 'i-lucide-ruler',
+    group: 'master',
+    permission: 'uom.view',
+    actionPermissions: { create: 'uom.create', edit: 'uom.update', delete: 'uom.delete' },
+    collection: 'uoms',
+    titleField: 'code',
+    columns: [
+      col('code', 'Code'),
+      col('name', 'Name'),
+      col('symbol', 'Symbol'),
+      col('category', 'Category'),
+    ],
+    fields: [
+      f('name', 'Name', 'General Information', 'text', undefined, { required: true }),
+      f('code', 'Code', 'General Information', 'text', undefined, { required: true, help: 'Unique short code, e.g. M2, CM2, KG.' }),
+      f('symbol', 'Symbol', 'General Information', 'text', undefined, { help: 'Display symbol, e.g. m², cm², kg.' }),
+      f('category', 'Category', 'General Information', 'select', UOM_CATEGORIES, { required: true }),
+      f('description', 'Description', 'General Information', 'textarea', undefined, { colSpan: 2 }),
     ],
     filters: [
-      f('status', 'Status', '', 'select', ACTIVE_INACTIVE),
+      f('category', 'Category', '', 'select', UOM_CATEGORIES),
     ],
   }),
   createModule({
-    path: '/stock/products',
-    title: 'Stock',
+    path: '/inventory',
+    title: 'Inventory',
     singular: 'Product',
     description: 'Products with current stock, cost and pricing. Stock in, adjustment and damage run as actions from this page.',
     icon: 'i-lucide-package',
@@ -132,11 +146,12 @@ export const stockModules: ModuleConfig[] = [
       col('category', 'Category'),
       col('brand', 'Brand', { labelKm: 'ម៉ាក' }),
       col('quantity', 'Current Stock'),
+      col('openingStock', 'Opening Stock', { labelKm: 'ស្តុកដើមគ្រា' }),
       col('stockInQty', 'Total Stock In', { labelKm: 'ស្តុកចូលសរុប' }),
       col('stockOutQty', 'Stock Out', { labelKm: 'ស្តុកចេញ' }),
-      col('costPrice', 'Cost Price', { labelKey: 'app.stock.costPrice' }),
+      col('damageQty', 'Damage Stock', { labelKey: 'app.stock.damageStock', labelKm: 'ស្តុកខូច' }),
+      col('costPrice', 'Cost Price / m²', { labelKey: 'app.stock.costPrice' }),
       col('salePrice', 'Sale Price', { labelKey: 'app.modules.products.fields.salePrice' }),
-      col('status', 'Status'),
     ],
     fields: [
       f('name', 'Product Name', 'General Information', 'text', undefined, { required: true, labelKey: 'app.modules.products.fields.name' }),
@@ -144,9 +159,35 @@ export const stockModules: ModuleConfig[] = [
       f('imageUrl', 'Image', 'General Information', 'image'),
       f('brandId', 'Brand', 'General Information', 'select', undefined, { optionsCollection: 'brands' }),
       f('supplierId', 'Supplier', 'General Information', 'select', undefined, { optionsCollection: 'suppliers' }),
+      f('openingStock', 'Opening Stock', 'General Information', 'number', undefined, {
+        min: 0,
+        step: 0.0001,
+        fractionDigits: 4,
+        labelKm: 'ស្តុកដើមគ្រា',
+        help: 'Opening quantity in base units. Changes adjust current stock by the difference and keep movement history.',
+      }),
+      // UOM tab (business decision 2026-11): the unit stock is stored in plus
+      // product-specific conversions — 1 Base UOM = Factor × Convert To UOM.
+      f('baseUomId', 'Base UOM', 'Units of Measure', 'select', undefined, {
+        optionsCollection: 'uoms',
+        help: 'Unit inventory is stored in. Conversions below express 1 Base UOM = Factor × Convert To UOM.',
+      }),
       // Spec §5.9 General tab: identity + the single editable sale price
       // (cost price / current stock hidden by request).
       f('status', 'Status', 'Status', 'select', ['Active', 'Inactive', 'Low Stock'], { computed: true }),
+    ],
+    tables: [
+      {
+        key: 'uomConversions',
+        title: 'UOM Conversion',
+        addLabel: 'Add UOM',
+        columns: [
+          // Display-only mirror of the product's Base UOM (synced by the form).
+          { key: 'baseUom', label: 'Base UOM', computed: true },
+          { key: 'toUomId', label: 'Convert To UOM', type: 'select', optionsCollection: 'uoms', required: true },
+          { key: 'factor', label: 'Factor', labelKm: 'តម្លៃបំប្លែង', type: 'number', required: true },
+        ],
+      },
     ],
     filters: [
       f('category', 'Category', '', 'select'),
@@ -154,7 +195,7 @@ export const stockModules: ModuleConfig[] = [
     ],
   }),
   createModule({
-    path: '/setup/suppliers',
+    path: '/master-data/suppliers',
     title: 'Suppliers',
     singular: 'Supplier',
     description: 'Supplier master records. Search purchase and debt history on Reports.',
@@ -171,23 +212,19 @@ export const stockModules: ModuleConfig[] = [
       col('phone', 'Phone'),
       col('location', 'Location'),
       col('totalDebt', 'Outstanding Debt'),
-      col('status', 'Status'),
     ],
     fields: [
       f('name', 'Supplier Name', 'General Information', 'text', undefined, { required: true }),
       f('phone', 'Phone', 'General Information', 'text', undefined, { required: true }),
       f('location', 'Location', 'General Information', 'textarea'),
-      f('status', 'Status', 'Status', 'select', ACTIVE_INACTIVE, { required: true }),
     ],
-    filters: [
-      f('status', 'Status', '', 'select', ACTIVE_INACTIVE),
-    ],
+    filters: [],
   }),
   createModule({
-    path: '/setup/customers',
+    path: '/master-data/customers',
     title: 'Customers',
     singular: 'Customer',
-    description: 'Customer master records. Search sales, debt and delivery history on Reports.',
+    description: 'Customer master records. Search sales and debt history on Reports.',
     icon: 'i-lucide-users',
     group: 'master',
     permission: 'customer.view',
@@ -201,17 +238,13 @@ export const stockModules: ModuleConfig[] = [
       col('phone', 'Phone'),
       col('location', 'Location'),
       col('debtBalance', 'Outstanding Debt'),
-      col('status', 'Status'),
     ],
     fields: [
       f('name', 'Customer Name', 'General Information', 'text', undefined, { required: true }),
       f('phone', 'Phone', 'General Information', 'text', undefined, { required: true }),
       f('location', 'Location', 'General Information', 'textarea'),
-      f('status', 'Status', 'Status', 'select', ACTIVE_INACTIVE, { required: true }),
     ],
-    filters: [
-      f('status', 'Status', '', 'select', ACTIVE_INACTIVE),
-    ],
+    filters: [],
   }),
 
   /* ------------------------- Reports ------------------------- */
@@ -229,13 +262,13 @@ export const stockModules: ModuleConfig[] = [
     kind: 'reports',
     readOnly: true,
     tableOnly: true,
+    // Sales-return history is the second context of this page (?view=returns).
+    returnsModulePath: '/reports/sales-returns',
     columns: [
       col('saleNo', 'Sale No'),
       col('date', 'Date'),
       col('customer', 'Customer'),
-      col('areaM2', 'm²'),
       col('subtotal', 'Subtotal'),
-      col('deliveryPrice', 'Delivery'),
       col('total', 'Grand Total'),
       col('paidAmount', 'Paid Amount'),
       col('remainingAmount', 'Remaining'),
@@ -251,7 +284,7 @@ export const stockModules: ModuleConfig[] = [
     ],
     filters: [
       f('status', 'Status', '', 'select', SALE_STATUS),
-      f('paymentMethod', 'Payment Method', '', 'select', SALE_PAYMENT_METHODS),
+      f('paymentMethod', 'Payment Method', '', 'select', PAYMENT_METHOD_FILTER_OPTIONS, { optionsOnly: true }),
     ],
   }),
   createModule({
@@ -267,15 +300,17 @@ export const stockModules: ModuleConfig[] = [
     kind: 'reports',
     readOnly: true,
     tableOnly: true,
-    // Create routes to the full-page purchase form (/reports/purchases/new);
+    // Create routes to the Inventory purchase form (/inventory/purchases/new);
     // creating a purchase is a Stock In, so the backend permission applies.
     canCreate: true,
     createPermission: 'stock.in',
+    createPath: '/inventory/purchases/new',
+    // Purchase-return history is the second context of this page (?view=returns).
+    returnsModulePath: '/reports/purchase-returns',
     columns: [
       col('purchaseNo', 'Purchase No'),
       col('date', 'Date'),
       col('supplier', 'Supplier'),
-      col('areaM2', 'm²'),
       col('total', 'Total'),
       col('paidAmount', 'Paid'),
       col('remaining', 'Remaining'),
@@ -294,10 +329,88 @@ export const stockModules: ModuleConfig[] = [
     ],
   }),
   createModule({
-    path: '/reports/customer-debts',
-    title: 'Customer Debt Report',
-    singular: 'Customer Debt',
-    description: 'Invoice-level customer debts with invoice total, paid and remaining amounts.',
+    path: '/reports/sales-returns',
+    title: 'Sales Return',
+    singular: 'Sales Return',
+    description: 'Customer returns of sold items, shown in the Sales Report returns context.',
+    icon: 'i-lucide-undo-2',
+    group: 'reports',
+    permission: 'report.sales',
+    collection: 'saleReturns',
+    titleField: 'returnNo',
+    kind: 'reports',
+    readOnly: true,
+    tableOnly: true,
+    columns: [
+      col('date', 'Date', { type: 'date' }),
+      col('returnNo', 'Return No.', { labelKey: 'app.tables.returnNo' }),
+      col('saleNo', 'Sale No.'),
+      col('customer', 'Customer'),
+      col('itemCount', 'Items'),
+      col('restockedQuantity', 'Restocked Qty'),
+      col('refundAmount', 'Refund Amount'),
+      col('reason', 'Reason'),
+      col('reversalLabel', 'Reversal'),
+      col('user', 'User'),
+    ],
+    fields: [
+      f('returnNo', 'Return No.', 'Return', 'text', undefined, { computed: true }),
+      f('saleNo', 'Sale No.', 'Return', 'text', undefined, { computed: true }),
+      f('customer', 'Customer', 'Return'),
+      f('refundAmount', 'Refund Amount', 'Return', 'number', undefined, { computed: true }),
+      f('restockedQuantity', 'Restocked Qty', 'Return', 'number', undefined, { computed: true }),
+      f('date', 'Date', 'Return', 'date'),
+      f('reason', 'Reason', 'Return', 'textarea'),
+      f('reversalLabel', 'Reversal', 'Return', 'text', undefined, { computed: true }),
+      f('user', 'User', 'Return', 'text', undefined, { computed: true }),
+    ],
+    filters: [
+      f('customer', 'Customer', '', 'select'),
+    ],
+  }),
+  createModule({
+    path: '/reports/purchase-returns',
+    title: 'Purchase Return',
+    singular: 'Purchase Return',
+    description: 'Supplier returns of purchased items, shown in the Purchase Report returns context.',
+    icon: 'i-lucide-redo-2',
+    group: 'reports',
+    permission: 'report.purchase',
+    collection: 'purchaseReturns',
+    titleField: 'returnNo',
+    kind: 'reports',
+    readOnly: true,
+    tableOnly: true,
+    columns: [
+      col('date', 'Date', { type: 'date' }),
+      col('returnNo', 'Return No.', { labelKey: 'app.tables.returnNo' }),
+      col('purchaseNo', 'Purchase No.'),
+      col('supplier', 'Supplier'),
+      col('itemCount', 'Items'),
+      col('refundAmount', 'Refund Amount'),
+      col('reason', 'Reason'),
+      col('reversalLabel', 'Reversal'),
+      col('user', 'User'),
+    ],
+    fields: [
+      f('returnNo', 'Return No.', 'Return', 'text', undefined, { computed: true }),
+      f('purchaseNo', 'Purchase No.', 'Return', 'text', undefined, { computed: true }),
+      f('supplier', 'Supplier', 'Return'),
+      f('refundAmount', 'Refund Amount', 'Return', 'number', undefined, { computed: true }),
+      f('date', 'Date', 'Return', 'date'),
+      f('reason', 'Reason', 'Return', 'textarea'),
+      f('reversalLabel', 'Reversal', 'Return', 'text', undefined, { computed: true }),
+      f('user', 'User', 'Return', 'text', undefined, { computed: true }),
+    ],
+    filters: [
+      f('supplier', 'Supplier', '', 'select'),
+    ],
+  }),
+  createModule({
+    path: '/finance/receivables',
+    title: 'Accounts Receivable',
+    singular: 'Receivable',
+    description: 'Invoice-level customer receivables (AR) with invoice total, paid and remaining amounts.',
     icon: 'i-lucide-hand-coins',
     group: 'reports',
     permission: 'report.customer_debt',
@@ -333,10 +446,10 @@ export const stockModules: ModuleConfig[] = [
     ],
   }),
   createModule({
-    path: '/reports/supplier-debts',
-    title: 'Supplier Debt Report',
-    singular: 'Supplier Debt',
-    description: 'Document-level supplier debts with purchase total, paid and remaining amounts.',
+    path: '/finance/payables',
+    title: 'Accounts Payable',
+    singular: 'Payable',
+    description: 'Document-level supplier payables (AP) with purchase total, paid and remaining amounts.',
     icon: 'i-lucide-landmark',
     group: 'reports',
     permission: 'report.supplier_debt',
@@ -371,34 +484,82 @@ export const stockModules: ModuleConfig[] = [
       f('currency', 'Currency', '', 'select', ['USD', 'KHR']),
     ],
   }),
-
-  /* ----------------------- Stock history --------------------- */
-
   createModule({
-    path: '/stock/movements',
-    title: 'Stock Movements',
-    singular: 'Movement',
-    description: 'Immutable stock movement history across all operations.',
-    icon: 'i-lucide-arrow-left-right',
-    group: 'master',
-    permission: 'stock.view',
-    collection: 'stockMovements',
-    titleField: 'reference',
+    path: '/finance/periods',
+    title: 'Accounting Period',
+    singular: 'Accounting Period',
+    description: 'Open and closed accounting periods with start/end dates.',
+    icon: 'i-lucide-calendar-range',
+    group: 'reports',
+    permission: 'report.finance',
+    collection: 'accountingPeriods',
+    canCreate: true,
+    actionPermissions: { create: 'accounting_period.create', edit: 'settings.update' },
+    statuses: ['OPEN', 'CLOSED'],
+    titleField: 'periodName',
+    kind: 'reports',
+    tableOnly: true,
+    columns: [
+      col('periodName', 'Period'),
+      col('startDate', 'Start Date', { type: 'date' }),
+      col('endDate', 'End Date', { type: 'date' }),
+      col('status', 'Status'),
+      col('closedAt', 'Closed At', { type: 'datetime' }),
+    ],
+    fields: [
+      f('periodName', 'Period', 'Period', 'text', undefined, { required: true }),
+      f('startDate', 'Start Date', 'Period', 'date', undefined, { required: true }),
+      f('endDate', 'End Date', 'Period', 'date', undefined, { required: true }),
+      f('status', 'Status', 'Period', 'select', ['OPEN', 'CLOSED'], { computed: true, hideOnCreate: true }),
+      f('closedAt', 'Closed At', 'Period', 'datetime', undefined, { computed: true, hideOnCreate: true }),
+    ],
+    filters: [
+      f('status', 'Status', '', 'select', ['OPEN', 'CLOSED'], { optionsOnly: true }),
+    ],
+  }),
+  createModule({
+    path: '/finance/payments',
+    title: 'Payments',
+    singular: 'Payment',
+    description: 'Central payment ledger: sale payments, debt collections, refunds and supplier credits.',
+    icon: 'i-lucide-wallet',
+    group: 'reports',
+    permission: 'report.finance',
+    collection: 'payments',
+    titleField: 'paymentNo',
     kind: 'reports',
     readOnly: true,
     tableOnly: true,
     columns: [
-      col('date', 'Date'),
-      col('documentNo', 'Document No.'),
-      col('product', 'Product'),
-      col('type', 'Movement Type'),
-      col('qtyIn', 'Qty In'),
-      col('qtyOut', 'Qty Out'),
+      col('paymentNo', 'Payment No.'),
+      col('invoiceNo', 'Invoice / Reference'),
+      col('date', 'Date', { type: 'date' }),
+      col('paymentType', 'Type'),
+      col('paymentMethod', 'Method'),
+      col('amount', 'Amount'),
+      col('currency', 'Currency'),
+      col('exchangeRate', 'Rate'),
+      col('customer', 'Customer'),
+      col('supplier', 'Supplier'),
       col('user', 'User'),
     ],
-    fields: [],
+    fields: [
+      f('paymentNo', 'Payment No.', 'Payment', 'text', undefined, { computed: true }),
+      f('date', 'Date', 'Payment', 'date'),
+      f('paymentType', 'Type', 'Payment', 'text', undefined, { computed: true }),
+      f('paymentMethod', 'Method', 'Payment', 'text', undefined, { computed: true }),
+      f('amount', 'Amount', 'Payment', 'number', undefined, { computed: true }),
+      f('currency', 'Currency', 'Payment', 'text', undefined, { computed: true }),
+      f('tenderedLabel', 'Tendered', 'Payment', 'text', undefined, { computed: true }),
+      f('exchangeRate', 'Rate', 'Payment', 'number', undefined, { computed: true }),
+      f('reversalLabel', 'Reversal', 'Payment', 'text', undefined, { computed: true }),
+      f('referenceNo', 'Reference', 'Payment', 'text', undefined, { computed: true }),
+      f('note', 'Note', 'Payment', 'textarea', undefined, { computed: true }),
+      f('user', 'User', 'Payment', 'text', undefined, { computed: true }),
+    ],
     filters: [
-      f('type', 'Type', '', 'select', STOCK_MOVEMENT_TYPES, { optionsOnly: true }),
+      f('paymentMethod', 'Method', '', 'select', PAYMENT_METHOD_FILTER_OPTIONS, { optionsOnly: true }),
+      f('currency', 'Currency', '', 'select', ['USD', 'KHR']),
     ],
   }),
 ]

@@ -70,7 +70,6 @@ describe('frontend permission IDs match the backend catalog', () => {
       ...walkVueFiles(join(frontendRoot, 'app/pages')),
       join(frontendRoot, 'app/config/stock-modules.ts'),
       join(frontendRoot, 'app/config/admin-modules.ts'),
-      join(frontendRoot, 'app/config/delivery-modules.ts'),
     ]
     const unknown: string[] = []
     for (const file of files) {

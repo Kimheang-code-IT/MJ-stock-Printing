@@ -13,6 +13,8 @@ export interface EntityListQuery {
   customerId?: string
   supplierId?: string
   productId?: string
+  /** Exact purchase lookup for document editing/viewing across all dates. */
+  transactionId?: string
   paymentMethod?: string
   /** Staff user filter (debt reports: the sale cashier / Stock In creator). */
   userId?: string
@@ -37,8 +39,14 @@ export interface EntityRepository {
 }
 
 export interface PosSaleItemInput {
-  productId: string
+  /** Product line id — omitted for a manual SERVICE line. */
+  productId?: string | null
+  /** Manual SERVICE line: free-text description (no product, no stock). */
+  description?: string
   quantity: number
+  /** Selected sale UOM snapshot for the invoice (code + base units per 1 unit). */
+  uomCode?: string
+  uomFactor?: number
   /** Sold-by-area dimensions in metres; when both are set quantity = height × width (m²). */
   height?: number
   width?: number
@@ -55,89 +63,15 @@ export interface PosCompleteSaleInput {
   note?: string | null
   /** Open customer-debt rows settled from `deposit` (separate from paidAmount). */
   includedDebtIds?: string[]
-  /** Delivery fee added to the sale total (editable on checkout). */
-  deliveryPrice?: number
   /** Budget for settling selected prior debts — not part of sale grand total. */
   deposit?: number
   /** Document currency: every amount sent is in THIS currency (USD | KHR). */
   currency?: 'USD' | 'KHR'
   /** Exchange rate applied (KHR per 1 USD) — 1 for USD documents. */
   exchangeRate?: number
+  /** Client retry key: repeating the same checkout returns the original invoice. */
+  idempotencyKey?: string | null
 }
-
-/** One delivery note line: quantity to deliver from a sold (already stocked-out) sale line
- *  of a parent invoice. Lines of MULTIPLE invoices of the SAME customer may be combined
- *  on one delivery note (spec §2.1.9). */
-export interface DeliveryNoteLineInput {
-  /** Parent sale id — required unless the request-level `saleId` applies to every line. */
-  saleId?: string
-  saleItemId: string
-  productId: string
-  qtyToDeliver: number
-}
-
-/**
- * Create a delivery note from one or many confirmed invoices of the SAME
- * customer. The backend must validate `qty_to_deliver` against the remaining
- * undelivered quantity per sale line across non-cancelled delivery notes,
- * allocate `DN-000001` under a lock, write the audit entry and commit —
- * without creating stock movements. Phone + location are the only
- * delivery-destination fields (no driver/vehicle/schedule form, spec §5.13).
- */
-export interface DeliveryNoteCreateInput {
-  /** POS auto-entry shortcut: applies to every line that omits its saleId. */
-  saleId?: string
-  /** Must match the invoices' customer when set (same-customer rule). */
-  customerId?: string | null
-  deliveryPhone?: string | null
-  deliveryLocation?: string | null
-  /** Delivery person / driver name (fulfillment header). */
-  driverName?: string | null
-  /** Vehicle / plate number (fulfillment header). */
-  vehicleNo?: string | null
-  /** Planned delivery date (fulfillment header). */
-  deliveryDate?: string | null
-  /** Delivery fee charged on this note (backend delivery_fee alias). */
-  deliveryFee?: number | null
-  note?: string | null
-  lines: DeliveryNoteLineInput[]
-  /** Save directly as Confirmed instead of Draft. */
-  confirm?: boolean
-}
-
-/**
- * Edit an existing DRAFT delivery note (PATCH /delivery/:id). When
- * `lines` is provided the whole line set is replaced (remaining-quantity
- * validation still runs, excluding this note); omitted fields are untouched.
- * Non-draft notes are rejected by the backend (delivery.update).
- */
-export interface DeliveryNoteUpdateInput {
-  deliveryPhone?: string | null
-  deliveryLocation?: string | null
-  driverName?: string | null
-  vehicleNo?: string | null
-  deliveryDate?: string | null
-  deliveryFee?: number | null
-  receivedBy?: string | null
-  note?: string | null
-  lines?: DeliveryNoteLineInput[]
-}
-
-/**
- * POS auto-entry: create the delivery note for one sale (POST
- * /pos/sales/:id/delivery). With no `lines` the note covers every sale line's
- * remaining undelivered qty, so the cashier never rebuilds the note by hand.
- */
-export interface DeliveryNoteFromSaleInput {
-  deliveryPhone?: string | null
-  deliveryLocation?: string | null
-  /** Delivery price charged on the invoice (snapshotted onto the note). */
-  deliveryFee?: number | null
-  note?: string | null
-  confirm?: boolean
-}
-
-export type DeliveryStatusActionInput = 'confirm' | 'out_for_delivery' | 'deliver' | 'cancel'
 
 /** Movement-kind filter for the product history dialog (Current Stock is display-only). */
 export type StockHistoryKind = 'stock_in' | 'stock_out' | 'damage'
@@ -202,16 +136,20 @@ export interface StockQueryRepository {
 export interface SaleDetailItem {
   /** Sale-item id — the `lineId` the Sale Return API expects. */
   id: string
-  productId: string
+  /** NULL marks a manual SERVICE line (description in `name`). */
+  productId: string | null
   name: string
   /** Sold-by-area dimensions (metres) when the line was sold by area. */
   height?: number
   width?: number
   /** Derived area in m² (height × width) when the line was sold by area. */
   areaM2?: number
-  /** Sold quantity. */
+  /** Sold quantity (product's BASE unit). */
   quantity: number
   returnedQuantity: number
+  /** Selected sale UOM snapshot (code + base units per 1 selected unit). */
+  uomCode?: string
+  uomFactor?: number
   unitPrice: number
   lineTotal: number
 }
@@ -248,10 +186,14 @@ export interface SaleReceipt {
   note: string
   items: Array<{
     name: string
+    /** Base-unit quantity (entered = base ÷ uomFactor on the paper). */
     quantity: number
     height?: number
     width?: number
     areaM2?: number
+    /** Selected sale UOM snapshot (code + base units per 1 selected unit). */
+    uomCode?: string
+    uomFactor?: number
     unitPrice: number
     total: number
   }>
@@ -265,13 +207,19 @@ export interface SaleReceipt {
   currency?: string
   /** Exchange rate snapshot as 1 USD = X KHR (when recorded). */
   exchangeRate?: number
+  /** Customer contact snapshot for the printed invoice. */
+  customerPhone?: string
+  customerAddress?: string
+  /** Invoice footer note from settings (invoice.footer / receipt footer). */
+  notes?: string
 }
 
-/** One product line of a complete Purchase (Stock In) basket. */
+/** One line of a complete Purchase (Stock In) basket: a stock product. */
 export interface PurchaseLineInput {
-  productId: string
+  productId: string | null
   quantity: number
-  /** Unit cost per unit. */
+  /** Unit cost per unit (per selected unit on the UI; converted to the
+   *  product's base unit before sending). */
   unitCost?: number
   /** Sold-by-area purchase line: Height × Width (metres) becomes the quantity (m²). */
   height?: number
@@ -313,6 +261,12 @@ export interface PosCommandRepository {
     /** Transaction date (ISO) recorded on the Stock In document. */
     transactionDate?: string | null
     note?: string | null
+    /** Client retry key: repeating the same confirmation returns the original document. */
+    idempotencyKey?: string | null
+    /** Cross-currency tender: the money handed over in `paymentCurrency`. */
+    paymentCurrency?: 'USD' | 'KHR' | null
+    /** Cash actually handed over, in `paymentCurrency`. */
+    tenderedAmount?: number | null
   }): Promise<AppRecord>
   /**
    * Edit a confirmed purchase/Stock In (PATCH /stock/in/{id}): the backend
@@ -328,7 +282,59 @@ export interface PosCommandRepository {
     note?: string | null
     referenceNo?: string | null
     transactionDate?: string | null
+    /** Cross-currency tender for the recorded payment row. */
+    paymentCurrency?: 'USD' | 'KHR' | null
+    tenderedAmount?: number | null
   }): Promise<AppRecord>
+  /**
+   * Save a DRAFT purchase (POST /stock/in/drafts): header + lines only —
+   * no stock movement, no payment row, no supplier debt, no final number.
+   */
+  createPurchaseDraft(input: {
+    lines: PurchaseLineInput[]
+    supplierId?: string | null
+    paidAmount?: number
+    paymentMethod?: string
+    taxAmount?: number
+    currency?: 'USD' | 'KHR'
+    exchangeRate?: number
+    transactionDate?: string | null
+    note?: string | null
+    /** Retry key so a repeated save returns the same draft. */
+    idempotencyKey?: string | null
+  }): Promise<AppRecord>
+  /** Edit a DRAFT purchase in place (PATCH /stock/in/{id}/draft). */
+  updatePurchaseDraft(input: {
+    draftId: string
+    lines: PurchaseLineInput[]
+    supplierId?: string | null
+    paidAmount?: number
+    paymentMethod?: string
+    taxAmount?: number
+    currency?: 'USD' | 'KHR'
+    exchangeRate?: number
+    transactionDate?: string | null
+    note?: string | null
+  }): Promise<AppRecord>
+  /** Confirm a DRAFT exactly once (atomic posting + final document number). */
+  confirmPurchaseDraft(input: {
+    draftId: string
+    paidAmount?: number | null
+    paymentMethod?: string | null
+    currency?: 'USD' | 'KHR' | null
+    exchangeRate?: number | null
+  }): Promise<AppRecord>
+  /** Cancel a DRAFT with a mandatory reason (audited). */
+  cancelPurchaseDraft(input: { draftId: string, reason: string }): Promise<AppRecord>
+  /**
+   * Reverse an erroneous payment (POST /pos/payments/{id}/reverse): the
+   * original row is preserved and one compensating negative entry is posted.
+   */
+  reversePayment(input: { paymentId: string, reason: string }): Promise<AppRecord>
+  /** Reverse Back a recorded sale return (POST /pos/sale-returns/{id}/reverse). */
+  reverseSaleReturn(input: { returnId: string, reason: string }): Promise<AppRecord>
+  /** Reverse Back a recorded purchase return (POST /stock/purchase-returns/{id}/reverse). */
+  reversePurchaseReturn(input: { returnId: string, reason: string }): Promise<AppRecord>
   createStockOperation(input: {
     type: 'stock_in' | 'adjustment' | 'damage'
     productId: string
@@ -350,6 +356,10 @@ export interface PosCommandRepository {
     amount: number
     paymentMethod: string
     reference?: string | null
+    /** Cross-currency tender (1 USD = X KHR). */
+    paymentCurrency?: 'USD' | 'KHR' | null
+    exchangeRate?: number | null
+    tenderedAmount?: number | null
   }): Promise<AppRecord>
   paySupplierDebt(input: {
     supplierId: string
@@ -358,6 +368,10 @@ export interface PosCommandRepository {
     amount: number
     paymentMethod: string
     reference?: string | null
+    /** Cross-currency tender (1 USD = X KHR). */
+    paymentCurrency?: 'USD' | 'KHR' | null
+    exchangeRate?: number | null
+    tenderedAmount?: number | null
   }): Promise<AppRecord>
   /** Printable receipt payload derived from the stored sale. */
   getSaleReceipt(saleId: string): Promise<SaleReceipt>
@@ -375,24 +389,6 @@ export interface PosCommandRepository {
     reason: string
     lines: Array<{ lineId: string, quantity: number }>
   }): Promise<AppRecord>
-}
-
-/**
- * Operational commands for delivery notes (spec §2.1.9). Status transitions
- * must be permission-checked and audited server-side; Delivered stamps
- * `delivered_at` and per-line `qty_delivered`; cancelling is impossible after
- * Delivered and requires a reason. No command here may create stock movements.
- */
-export interface DeliveryCommandRepository {
-  createDeliveryNote(input: DeliveryNoteCreateInput): Promise<AppRecord>
-  /** POS auto-entry: build the note from one sale's remaining quantities. */
-  createDeliveryNoteFromSale(saleId: string, input?: DeliveryNoteFromSaleInput): Promise<AppRecord>
-  /** Edit a DRAFT note (delivery.update) — header fields and/or line set. */
-  updateDeliveryNote(id: string, input: DeliveryNoteUpdateInput): Promise<AppRecord>
-  /** Update Status (spec §5.13): set a legal next status; cancel needs a reason. */
-  setDeliveryStatus(id: string, status: string, reason?: string | null): Promise<AppRecord>
-  /** Confirmed sales with remaining deliverable qty (create-page invoice picker). */
-  deliverableInvoices(search?: string | null): Promise<AppRecord[]>
 }
 
 /**
@@ -417,10 +413,13 @@ export interface DashboardSummary {
   customerDebt: number
   supplierDebt: number
   damageLoss: number
-  pendingDeliveryNotes: number
   salesByDay: Array<{ date: string, count: number }>
   incomeByDay: Array<{ date: string, amount: number }>
   expenseByDay: Array<{ date: string, amount: number }>
+  /** End-of-day outstanding customer debt (AR only, USD-normalized). */
+  debtByDay: Array<{ date: string, amount: number }>
+  /** End-of-day outstanding supplier debt (AP only, USD-normalized). */
+  supplierDebtByDay: Array<{ date: string, amount: number }>
   startDate?: string | null
   endDate?: string | null
 }
@@ -482,6 +481,10 @@ export interface FinanceRepository {
   entries(startDate?: string, endDate?: string): Promise<FinanceEntry[]>
   /** Create an operating expense via the Add Expense modal (Finance only). */
   createExpense(input: FinanceExpenseInput): Promise<FinanceEntry>
+  /** Close an accounting period (POST /admin/accounting-periods/{id}/close). */
+  closeAccountingPeriod(periodId: string): Promise<AppRecord>
+  /** Reopen a closed period (POST /admin/accounting-periods/{id}/reopen). */
+  reopenAccountingPeriod(periodId: string, reason: string): Promise<AppRecord>
 }
 
 export interface SearchHitItem {

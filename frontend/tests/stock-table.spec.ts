@@ -1,19 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { stockModules } from '../app/config/stock-modules'
-import { PAPER_STYLES } from '../app/utils/print/html'
 import { printSaleInvoice } from '../app/utils/print/invoice'
 
-/** Print controls: the same invoice component offers Print A4 / Print A5. */
+/** Print controls: A4 is the only invoice paper size. */
 
 describe('print controls (POS + reprint entry points)', () => {
-  it('offers exactly A4 and A5 paper sizes for the invoice chooser', () => {
-    const sizes = Object.keys(PAPER_STYLES).sort()
-    expect(sizes).toEqual(['A4', 'A5'])
-  })
-
-  it('defaults POS printing to A4 and keeps the same builder for A5', async () => {
-    // printSaleInvoice is paper-size parametrized; both sizes share one
-    // buildSaleInvoiceHtml component (no duplicated implementation).
+  it('prints on A4 through the shared invoice builder', async () => {
     const input = {
       shopName: 'Demo Shop',
       invoiceNo: 'INV-000020',
@@ -29,7 +21,6 @@ describe('print controls (POS + reprint entry points)', () => {
     }
     // Node env: document is undefined → print resolves without DOM work.
     await expect(printSaleInvoice(input, 'A4')).resolves.toBeUndefined()
-    await expect(printSaleInvoice(input, 'A5')).resolves.toBeUndefined()
   })
 })
 
@@ -44,11 +35,12 @@ describe('stock table (spec §2.1.5 — no SKU / product code / barcode columns)
       'category',
       'brand',
       'quantity',
+      'openingStock',
       'stockInQty',
       'stockOutQty',
+      'damageQty',
       'costPrice',
       'salePrice',
-      'status',
     ])
   })
 
@@ -63,15 +55,10 @@ describe('stock table (spec §2.1.5 — no SKU / product code / barcode columns)
     expect(fields).not.toContain('barcode')
   })
 
-  it('keeps Status last and drops the barcode / nearest-expiry columns', () => {
+  it('drops the status / barcode / nearest-expiry columns (no activate/deactivate flow)', () => {
     const keys = products.columns.map(column => column.key)
     expect(keys).not.toContain('barcode')
     expect(keys).not.toContain('expiryDate')
-    expect(keys[keys.length - 1]).toBe('status')
-  })
-
-  it('keeps the stock movements module registered for the second tab', () => {
-    const movements = stockModules.find(module => module.collection === 'stockMovements')
-    expect(movements?.path).toBe('/stock/movements')
+    expect(keys).not.toContain('status')
   })
 })

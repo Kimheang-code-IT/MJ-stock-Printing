@@ -13,14 +13,16 @@ def test_permission_catalog_matches_spec():
         "dashboard": {"view", "view_profit"},
         "category": {"view", "create", "update", "delete"},
         "brand": {"view", "create", "update", "delete"},
-        "stock": {"view", "in", "adjust", "damage"},
+        "uom": {"view", "create", "update", "delete"},
+        "stock": {"view", "in", "adjust", "damage", "return_reverse"},
         "product": {"create", "update", "delete"},
         "supplier": {"view", "create", "update", "delete", "debt.pay"},
-        "pos": {"access", "debt_sale", "print"},
+        "pos": {"access", "debt_sale", "print", "return_reverse"},
+        "payment": {"reverse"},
         "customer": {"view", "create", "update", "delete", "debt.pay"},
-        "delivery": {"view", "create", "update", "confirm", "deliver", "cancel"},
         "report": {"sales", "purchase", "customer_debt", "supplier_debt", "finance"},
         "expense": {"create"},  # Add Expense on Finance Report only (no Expense page)
+        "accounting_period": {"create"},
         "user": {"view", "create", "update", "delete"},
         "role": {"view", "create", "update", "delete"},
         "sequence": {"view", "create", "update", "delete"},
@@ -44,6 +46,10 @@ def test_normalize_grants_implied_view_permission():
     granted = normalize_role_permissions(["stock.in"])
     assert "stock.in" in granted
     assert "stock.view" in granted
+
+
+def test_accounting_period_create_grants_page_read_without_settings_access():
+    assert set(normalize_role_permissions(["accounting_period.create"])) == {"accounting_period.create", "report.finance"}
 
 
 def test_normalize_grants_view_for_dotted_debt_permission():

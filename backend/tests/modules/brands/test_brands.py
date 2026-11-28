@@ -40,7 +40,7 @@ async def test_brand_crud_flow(client):
     assert dup.status_code == 409
 
     patched = await client.patch(
-        f"/api/v1/brands/{brand['id']}", json={"name": "Soft Drinks Brand", "status": "ACTIVE"}, headers=headers
+        f"/api/v1/brands/{brand['id']}", json={"name": "Soft Drinks Brand"}, headers=headers
     )
     assert patched.status_code == 200
     assert patched.json()["data"]["name"] == "Soft Drinks Brand"
@@ -65,24 +65,19 @@ async def test_brand_requires_code(client):
     assert "code" in missing.json()["detail"]["field_errors"]
 
 
-async def test_brand_options_lists_active_only(client):
+async def test_brand_options_lists_all(client):
     headers = await admin_headers(client)
-    active = await _create_brand(client, headers, name="Active Option Brand")
-    await _create_brand(client, headers, name="Inactive Option Brand")
-
-    listing = await client.get("/api/v1/brands", headers=headers)
-    inactive_id = next(
-        row["id"] for row in listing.json()["data"] if row["name"] == "Inactive Option Brand"
-    )
-    await client.patch(f"/api/v1/brands/{inactive_id}", json={"status": "INACTIVE"}, headers=headers)
+    first = await _create_brand(client, headers, name="Active Option Brand")
+    second = await _create_brand(client, headers, name="Inactive Option Brand")
 
     options = await client.get("/api/v1/brands/options", headers=headers)
     assert options.status_code == 200
     values = [row["value"] for row in options.json()["data"]]
-    assert active["id"] in values
-    assert inactive_id not in values
+    # Setup records have no active/inactive lifecycle: every brand is offered.
+    assert first["id"] in values
+    assert second["id"] in values
 
-    labeled = next(row for row in options.json()["data"] if row["value"] == active["id"])
+    labeled = next(row for row in options.json()["data"] if row["value"] == first["id"])
     assert labeled["label"] == "Active Option Brand"
 
 
@@ -117,7 +112,6 @@ async def test_brand_delete_blocked_when_products_exist(client):
     assert blocked.status_code == 409
 
     await deactivate_then_delete(client, headers, f"/api/v1/products/{product.json()['data']['id']}")
-    await client.patch(f"/api/v1/brands/{brand['id']}", json={"status": "INACTIVE"}, headers=headers)
     unblocked = await client.delete(f"/api/v1/brands/{brand['id']}", headers=headers)
     assert unblocked.status_code == 200
 

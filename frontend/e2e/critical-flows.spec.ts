@@ -22,7 +22,7 @@ test('admin signs in against the real API and sees live products', async ({ page
   await login(page)
   await expect(page).toHaveURL(/\/$/)
 
-  await page.goto('/stock/products')
+  await page.goto('/inventory')
   await expect(page).not.toHaveURL(/\/auth\/login/)
   await expect(page.getByText(/access denied/i)).toHaveCount(0)
   // The seeded development dataset must render through the real API.
@@ -33,19 +33,20 @@ test('every approved top-level page is reachable without a permission denial', a
   await login(page)
   const paths = [
     '/',
-    '/stock/products',
-    '/stock/movements',
+    '/inventory',
     '/pos',
-    '/delivery-notes',
     '/setup/categories',
     '/setup/brands',
     '/setup/suppliers',
     '/setup/customers',
+    '/setup/uoms',
     '/reports/sales',
     '/reports/purchases',
-    '/reports/customer-debts',
-    '/reports/supplier-debts',
-    '/reports/finance',
+    '/finance/payments',
+    '/finance/receivables',
+    '/finance/payables',
+    '/finance/reports',
+    '/finance/periods',
     '/administration/users',
     '/administration/roles',
     '/administration/document-sequences',

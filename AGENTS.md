@@ -1,64 +1,66 @@
-# AGENTS.md
+# MJ Printing — OpenCode Agent Instructions
 
-Stock & POS management system ("MJ Printing"). Monorepo, no root README —
-the primary setup/ops doc is `infrastructure/README.md`.
+> This is the root entrypoint for work on an **existing** MJ Printing system. It is not permission to rewrite the app. This pack contains **10 Markdown files** (this one plus `docs/01`–`docs/09`) and **one** read-only SQL snapshot (`docs/schema.sql`). All routes and target designs in these files are **requirements**, not evidence of implemented behavior.
 
-- `backend/` — FastAPI (Python 3.12), async SQLAlchemy 2 + asyncpg, PostgreSQL, Redis.
-- `frontend/` — Nuxt 4 SPA (`ssr: false`, built with `nuxt generate`), pnpm.
-- `infrastructure/` — the single Docker Compose stack, `.env` templates, Windows launchers.
+## Goal and stack
 
-## Commands
+Keep the existing Nuxt/Nuxt UI frontend, FastAPI modular backend, PostgreSQL and Redis. **File storage and backups are the local filesystem through Docker bind mounts — MinIO/S3 is retired.** The deployed stack is exactly four containers (PostgreSQL, Redis, FastAPI, Nuxt frontend). Deploy to one local machine/server, with optional private-LAN browser access for multiple cashiers. Do not introduce React, microservices, Kubernetes, another database, an object-storage server, or a Telegram container.
 
-Backend (run from `backend/`; install `pip install -r requirements-dev.txt`):
+## Required reading order
 
-```powershell
-docker compose -f ../infrastructure/docker-compose.yml up -d db redis  # tests need PG:55432 + Redis:56379
-python -m pytest tests -q                       # full suite
-python -m pytest tests/modules/auth/test_login.py -q   # single file (or -k <name>)
-ruff check app                                  # lint
-```
+1. `docs/01-product-navigation.md` — approved information architecture, route migration.
+2. `docs/02-ui-design-reuse.md` — reusable Nuxt UI, tables, forms, accessibility.
+3. `docs/03-pos-sales-invoices.md` — unified POS, invoice editing, returns, PDF.
+4. `docs/04-inventory-purchases-uom.md` — inventory, purchasing, multi-UOM.
+5. `docs/05-finance-payments-periods.md` — payments, AR, AP, finance, closing.
+6. `docs/06-setup-administration.md` — master data, roles, settings, audit.
+7. `docs/07-api-database-contracts.md` — API contracts, schema gaps, migrations.
+8. `docs/08-local-ops-backup-security.md` — Docker, bind-mounted storage, backups, printing ops.
+9. `docs/09-phases-tests-acceptance.md` — delivery and acceptance criteria.
+10. `docs/schema.sql` — read-only snapshot of the REAL PostgreSQL schema (30 tables, Alembic `0047_purchase_service_lines`). Reference only; never apply it to a database. Regenerate it when models or migrations change.
 
-Frontend (pnpm@10.30.3; run from `frontend/` or `pnpm --dir frontend ...`):
+## Mandatory first step: audit before edit
 
-```powershell
-pnpm install
-pnpm prepare:nuxt        # generates .nuxt/ — required before typecheck/lint on a clean checkout
-pnpm test                # vitest, node env, tests/**/*.spec.ts
-pnpm typecheck           # nuxt typecheck
-pnpm lint                # eslint (reads .nuxt/eslint.config.mjs, needs prepare:nuxt first)
-pnpm build               # nuxt generate -> frontend/.output/public
-```
+- Inspect actual repository, active dependency versions, Nuxt routing, FastAPI routers, SQLAlchemy models, Alembic migrations, current Docker Compose, runtime config, existing UI components, tests and existing docs.
+- `docs/schema.sql` is a **read-only pg_dump snapshot of the real database** (30 tables at Alembic `0046_remove_batches_fifo_expiry`). The accounting ledger subsystem (journal entries, GL, trial balance, balance sheet, cash flow, accounting mappings, chart of accounts, opening balances and their auto-posting hooks) was **removed by business decision 2026-11** via migration `0045_remove_accounting_ledger`; `accounting_periods` (closed-period control) is kept. The inventory batch/lot + FIFO + expiration-tracking subsystem was **removed** via migration `0046_remove_batches_fifo_expiry` (stock availability/costing come from `stock_balances` only). Do not reintroduce these features without new business approval. The old ChatGPT-authored proposal files (`proposed_schema.sql`, `schema_changes.md`, `schema_documentation.md`, `database_relationships.md`) were **removed** and are not authoritative for anything. `mj-stock-expert.md` documents an existing FastAPI modular backend but must be checked against code.
+- Record discrepancies in a short, source-linked audit; mark `IMPLEMENTED`, `PARTIAL`, `MISSING`, `PROPOSED`, `CONFLICT`, or `NEEDS BUSINESS APPROVAL`.
+- Preserve historical invoices, stock, payments, customer/supplier relationships, document numbers, audit logs and authorization semantics.
+- Never apply `docs/schema.sql` to a live DB (it is a snapshot, not a migration). Schema changes go through Alembic + SQLAlchemy models only. Never reset, drop tables, or rewrite history without explicit authorization, a tested restore and a reviewed migration.
 
-Docker (run from `infrastructure/`, where `.env` lives): `docker compose up -d --build`.
+## Development rules
 
-## Non-obvious facts
+1. Work **one phase at a time** per `09-phases-tests-acceptance.md`. Do not bulk-delete old routes or logic before migration.
+2. Reuse existing Nuxt UI components first; then extract common components. Prefer Vue-oriented packages; `@tanstack/vue-query`, `@tanstack/vue-table`, and `@tanstack/vue-form` only if justified after current code audit. Nuxt UI's built-in forms/tables may already satisfy requirements.
+3. Keep existing business service boundaries. Consolidated navigation **does not imply combining database tables or backend modules**.
+4. All money uses Decimal on backend and NUMERIC in PostgreSQL; all stock quantity/conversions use Decimal. Frontend formatting never owns accounting truth.
+5. Post transaction effects and payment allocations atomically, safely under concurrent users; use idempotency/locking; no double stock decrement or duplicate invoice.
+6. Closed accounting periods block unauthorized posting/editing; use dated correction/reversal transactions where needed. Do not edit posted history in place.
+7. Payment/return/confirm operations must be permission-controlled, server-validated, and audit-logged.
+8. Disable/remove unwanted Telegram and Google Sheets backup integration **only after checking references**, including schedules, secrets, routes, settings and history. Never remove unrelated Google integration.
+9. Replace removed UI routes with redirects where safe; preserve existing deep links and tests until consumers are migrated.
+10. Ensure bilingual Khmer/English A4 invoice output follows the provided invoice image; eliminate `#VALUE!` and enforce accurate amounts, page breaks, font embedding.
+11. Never hardcode exchange rates, company identity or print metadata; manage these through authorized settings and snapshot the transaction rate.
+12. Keep documentation in sync with actual implemented behavior, including limitations and decisions.
 
-- `backend/tests/conftest.py` derives `DATABASE_URL` from `infrastructure/.env` and appends
-  `_test` to the DB name, then drops/recreates the schema and seeds. Don't export
-  `DATABASE_URL` unless you need a different database.
-- Alembic migrations are hand-sequenced `alembic/versions/0001…0029`. The `api` container
-  runs `alembic upgrade head` on start (compose `command`), not the Dockerfile CMD.
-- Despite `celery`/`celery_broker_url` in config, there is no Celery/RabbitMQ at runtime:
-  scheduled jobs run in the API process (`SCHEDULER_ENABLED`); Telegram runs in-process plus
-  a separate `telegram-bot` container.
-- `app/core/config.py:assert_safe_for_production` refuses to boot with dev secrets when
-  `ENVIRONMENT=production`; `/docs` is disabled in production.
-- No seeded admin by default — the first admin is created on the SPA Setup page.
-  `python -m app.seed` only creates one when `SEED_ADMIN_ENABLED=true`.
-- Backend module pattern: `app/modules/<domain>/{router,service,repository,models,schemas}.py`;
-  register routers in `app/api/v1/router.py` (prefix `/api/v1`). Shared code lives in `app/shared/`.
-- `frontend` API base: `same-origin` in Docker (nginx proxies `/api` to `api:8000`);
-  local dev defaults to `auto` (page hostname :8000). Auth is bearer JWT only — no cookies/CSRF.
-- i18n `en` + `km` must keep exact key parity; a test (`tests/i18n-locales.spec.ts`) enforces it.
-  Add every string to both `frontend/i18n/locales/*.json`.
-- Frontend repositories (`app/repositories/`) are HTTP-only; the mock repositories live only under
-  `tests/support/` for unit tests.
-- E2E needs the running Docker stack and a real API: `pnpm e2e:install` then
-  `E2E_BASE_URL=http://localhost:80 pnpm e2e`. Credentials default to `admin@gmail.com` / `123456`.
+## Agent execution loop
 
-## Repo conventions
+Read task + related docs → inspect current code → identify reuse points and risks → write small phase plan → implement → run targeted tests → exercise failure and concurrency scenarios → update relevant docs → report files changed, migrations, verification, unresolved decisions.
 
-- Single `main` branch; commits are short freeform messages (e.g. `update pos version 2.0`).
-- Production safety: bind frontend/db/redis to loopback by default; never commit `infrastructure/.env`.
-- `ruff` reads no config (the `[tool:ruff]` block in `pytest.ini` is not recognized and there is no
-  `pyproject.toml`), so it uses defaults; `ruff check app` currently passes.
+## Non-goals unless separately approved
+
+No public cloud deployment, no hardcoded exchange rate, no React migration, no separate POS/sales databases, no arbitrary deletion of financial history, no automatic expiry tracking, no new GL/accounting journal, no silent/unattended printer integration in initial release, no broad codebase rewrite.
+
+
+## FINAL approved navigation (do not revert to earlier drafts)
+
+The user has approved **Dashboard, POS, Inventory, Sales Report, Purchase Report**, the **FINANCE** group with **Payments, Accounts Receivable, Accounts Payable, Expenses & Reports, Accounting Periods**, **Setup** with **Categories, Brands, Units of Measure (UOM), Customers, Suppliers**, and **Administration** with **Users, Roles & Permissions, Audit Logs, Document Sequences, Settings**. FINANCE is a group heading; do not add an extra Finance overview page by default.
+
+**Purchase entry lives in Inventory. Purchase history, supplier purchase details, purchase returns and purchase A4 PDFs live in Purchase Report (`/reports/purchases`).** Sales returns live in Sales Report. This supersedes older docs that grouped purchase returns in Inventory or removed Purchase Report. Apply this distinction to all routes, services, UI and tests.
+
+## Execution command for OpenCode
+
+1. Inspect current code and compare with the ten documents; record conflicts and missing work.
+2. Update an existing implementation incrementally, starting with data safety and shared components, then navigation, POS/Sales, Inventory/Purchase Report, Finance, Setup/Admin and deployment.
+3. Require a verified PostgreSQL backup and isolated restore test before destructive migrations.
+4. For each phase: report changed paths, reused code, migrations, endpoint contracts, automated/manual test results and remaining blockers.
+5. **Do not claim completion unless corresponding tests actually run and pass.** Do not remove working features or historical rows because their menu link has been removed.

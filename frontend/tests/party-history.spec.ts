@@ -18,6 +18,7 @@ describe('party history normalizer', () => {
       documentNo: 'INV-1',
       date: '2026-01-01T09:00:00Z',
       total: 100,
+      currency: 'USD',
       paidAmount: 60,
       debtAmount: 40,
       status: 'PARTIAL',

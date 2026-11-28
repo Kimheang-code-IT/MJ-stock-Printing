@@ -24,7 +24,7 @@ export const appInfoTabs: DocumentTabSchema[] = [
           { key: 'supportPhone', labelKey: 'core.settings.supportPhone', type: 'text' },
           { key: 'branding.mainLogoUrl', labelKey: 'core.settings.logo', type: 'image' },
           { key: 'website', labelKey: 'core.settings.website', type: 'url' },
-          { key: 'address', labelKey: 'core.settings.address', type: 'text' },
+          { key: 'address', labelKey: 'core.settings.address', type: 'textarea', rows: 2, colSpan: 2 },
           { key: 'footer.copyrightText', labelKey: 'core.settings.copyright', type: 'text', colSpan: 2 },
           {
             key: 'branding.primaryColor',
@@ -175,10 +175,11 @@ export const appConfigTabs: DocumentTabSchema[] = [
         id: 'telegram-notifications',
         titleKey: 'core.settings.telegramNotificationsTitle',
         fields: [
+          { key: 'telegram.passwordResetEnabled', labelKey: 'core.settings.passwordResetEnabled', type: 'boolean' },
           { key: 'telegram.saleNotificationsEnabled', labelKey: 'core.settings.saleNotifications', type: 'boolean' },
           { key: 'telegram.purchaseNotificationsEnabled', labelKey: 'core.settings.purchaseNotifications', type: 'boolean' },
           { key: 'telegram.dailySummaryEnabled', labelKey: 'core.settings.dailySummary', type: 'boolean' },
-          { key: 'telegram.dailySummaryTime', labelKey: 'core.settings.dailySummaryTime', type: 'text' },
+          { key: 'telegram.dailySummaryTime', labelKey: 'core.settings.dailySummaryTime', type: 'text', helpKey: 'core.fieldHelp.dailySummaryTime' },
           { key: 'telegram.notificationLanguage', labelKey: 'core.settings.notificationLanguage', type: 'select', options: [{ label: 'English', value: 'en' }, { label: 'ខ្មែរ', value: 'km' }] },
         ],
       },
@@ -250,14 +251,7 @@ export const appConfigTabs: DocumentTabSchema[] = [
               { label: 'Every 24 hours', value: '24' },
             ],
           },
-          { key: 'backup.spreadsheetId', labelKey: 'core.settings.backupSpreadsheetId', type: 'text' },
-          {
-            key: 'backup.serviceAccountJson',
-            labelKey: 'core.settings.backupServiceAccount',
-            type: 'secret',
-            helpKey: 'core.fieldHelp.backupServiceAccount',
-            colSpan: 2,
-          },
+          { key: 'backup.keepVersions', labelKey: 'core.settings.backupKeepVersions', type: 'number' },
           { key: 'backup.lastRunAt', labelKey: 'core.settings.backupLastRun', type: 'text', readOnly: true },
           { key: 'backup.lastStatus', labelKey: 'core.settings.backupLastStatus', type: 'text', readOnly: true },
           { key: 'backup.lastMessage', labelKey: 'core.settings.backupLastMessage', type: 'text', readOnly: true, colSpan: 2 },
@@ -291,7 +285,7 @@ export const appConfigTabs: DocumentTabSchema[] = [
   },
 ]
 
-const SYSTEM_SETTINGS_TAB_IDS = new Set(['localization', 'stock', 'telegram', 'security', 'backup'])
+const SYSTEM_SETTINGS_TAB_IDS = new Set(['localization', 'inventory', 'telegram', 'security', 'backup'])
 const SETTINGS_FIELD_HELP: Record<string, string> = {
   'localization.timezone': 'core.fieldHelp.timezone',
   'localization.dateFormat': 'core.fieldHelp.dateFormat',
@@ -304,7 +298,7 @@ const SETTINGS_FIELD_HELP: Record<string, string> = {
   'telegram.passwordResetEnabled': 'core.fieldHelp.passwordResetEnabled',
   'telegram.paymentInvoiceNotifyEnabled': 'core.fieldHelp.paymentInvoiceNotify',
   'telegram.stockInquiryEnabled': 'core.fieldHelp.stockInquiry',
-  'backup.serviceAccountJson': 'core.fieldHelp.backupServiceAccount',
+  'backup.keepVersions': 'core.fieldHelp.backupKeepVersions',
 }
 
 /** Administration system settings — Localization, Stock, Telegram, Security only. */

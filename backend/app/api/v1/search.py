@@ -62,12 +62,11 @@ async def search(
             })
 
     if user_has_permission(actor, "customer.view"):
-        from app.modules.customers.models import Customer
+        from app.modules.setups.models import Customer
 
         rows = (
             await db.execute(
                 select(Customer)
-                .where(Customer.status == "ACTIVE")
                 .where(or_(Customer.name.ilike(pattern), Customer.code.ilike(pattern), Customer.phone.ilike(pattern)))
                 .order_by(Customer.name)
                 .limit(_MAX_PER_TYPE)
@@ -83,12 +82,11 @@ async def search(
             })
 
     if user_has_permission(actor, "supplier.view"):
-        from app.modules.suppliers.models import Supplier
+        from app.modules.setups.models import Supplier
 
         rows = (
             await db.execute(
                 select(Supplier)
-                .where(Supplier.status == "ACTIVE")
                 .where(or_(Supplier.name.ilike(pattern), Supplier.code.ilike(pattern), Supplier.phone.ilike(pattern)))
                 .order_by(Supplier.name)
                 .limit(_MAX_PER_TYPE)

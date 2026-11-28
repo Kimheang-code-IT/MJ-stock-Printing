@@ -4,11 +4,7 @@ import {
   DEFAULT_FORMAT_CONFIG,
 } from '../app/utils/format/format-service'
 import { escapeHtml, PRINT_IFRAME_SIZES, printPageCss } from '../app/utils/print/html'
-import { buildSaleInvoiceHtml } from '../app/utils/print/invoice'
-import {
-  buildDeliveryNoteHtml,
-  deliveryNotePrintInputFromRecord,
-} from '../app/utils/print/delivery-note'
+import { buildSaleInvoiceHtml, saleReceiptPrintInput, INVOICE_NOTES } from '../app/utils/print/invoice'
 
 /** Intl may insert NBSP between currency code and amount — normalize for assertions. */
 const normalize = (html: string) => html.replace(/\u00A0/g, ' ')
@@ -22,10 +18,57 @@ describe('print documents', () => {
     expect(escapeHtml('<script>alert(1)</script>')).toBe('&lt;script&gt;alert(1)&lt;/script&gt;')
   })
 
+  it('converts the USD grand total into KHR using the saved rate and fixed invoice terms', () => {
+    const html = buildSaleInvoiceHtml({ shopName: 'MJ Test', invoiceNo: 'INV-FX', dateLabel: '2026-11-28',
+      customerName: 'Customer', cashier: 'Seller', currency: 'USD', exchangeRate: 4000,
+      lines: [{ name: 'Job', quantity: 1, unitPrice: 2000 }], depositAmount: 200, outstandingAmount: 1800,
+      previousDebtAmount: 0, notes: ['Variable receipt footer must not replace approved terms'] })
+    expect(normalize(html)).toContain('8,000,000៛')
+    expect(normalize(html)).toContain('1 USD = 4,000 KHR')
+    expect(html).not.toContain('Variable receipt footer')
+    for (const note of INVOICE_NOTES) expect(html).toContain(note)
+  })
+
+  it('does not show an unconverted riel total when a legacy USD rate is unknown', () => {
+    const html = buildSaleInvoiceHtml({ shopName: 'MJ Test', invoiceNo: 'INV-OLD', dateLabel: '2026-11-28',
+      customerName: 'Customer', cashier: 'Seller', currency: 'USD', exchangeRate: 1,
+      lines: [{ name: 'Job', quantity: 1, unitPrice: 2000 }], depositAmount: 200, outstandingAmount: 1800,
+      previousDebtAmount: 0 })
+    expect(html).not.toContain('Total in KHR')
+  })
+
+  it('uses saved receipt totals and line amounts consistently for checkout and reprints', () => {
+    const input = saleReceiptPrintInput({
+      saleId: 's1', saleNo: 'INV-1', invoiceNo: 'INV-1', date: '2026-11-27', customer: 'Customer', cashier: 'Seller',
+      paymentMethod: 'CASH', note: '', currency: 'USD', exchangeRate: 4100,
+      items: [{ name: 'Saved item', quantity: 3, unitPrice: 7, total: 19.99 }],
+      subtotal: 19.99, deliveryPrice: 0, deposit: 5, total: 19.99, paidAmount: 5, remaining: 14.99,
+    }, 'MJ Test')
+    const html = buildSaleInvoiceHtml(input)
+    expect(html).toContain('$19.99')
+    expect(html).toContain('$14.99')
+    expect(html).not.toContain('$21.00')
+    expect(html).not.toMatch(/NaN|Infinity|#VALUE!/)
+  })
+
+  it('reserves extra sheets for wrapped descriptions and prints every line once', () => {
+    const lines = Array.from({ length: 25 }, (_, i) => ({ name: `Item-${i}: ${'Long description '.repeat(10)}`, quantity: 1, unitPrice: 1 }))
+    const html = buildSaleInvoiceHtml({ shopName: 'MJ Test', invoiceNo: 'INV-LONG', dateLabel: '2026-11-27',
+      customerName: 'Customer', cashier: 'Seller', currency: 'USD', lines, previousDebtAmount: 0, depositAmount: 0, outstandingAmount: 25 })
+    expect((html.match(/class="invoice-page/g) || []).length).toBeGreaterThan(2)
+    for (const line of lines) expect(html.split(line.name).length - 1).toBe(1)
+    expect(html.split('class="inv-summary"').length - 1).toBe(1)
+  })
+
   it('uses A4 page CSS and iframe size by default and when A4 is chosen', () => {
     const css = printPageCss('A4')
-    expect(css).toContain('@page { size: A4; margin: 8mm; }')
-    expect(css).toContain('font-family: "Khmer OS Content", "Khmer OS", "Noto Sans Khmer", "Hanuman", sans-serif')
+    expect(css).toContain('@page { size: A4 portrait; margin: 8mm; }')
+    expect(css).toContain('font-family: "Hanuman", "Khmer OS Content", "Khmer OS", "Noto Sans Khmer", sans-serif')
+    // Offline printing: the bundled OFL font is embedded via local @font-face,
+    // never a remote Google Fonts request.
+    expect(css).toContain('url("/fonts/Hanuman-Regular.ttf")')
+    expect(css).toContain('url("/fonts/Hanuman-Bold.ttf")')
+    expect(css).not.toContain('fonts.googleapis.com')
     expect(css).toContain('font-size: 13px')
     expect(css).toContain('.meta')
     expect(css).toContain('font-size: 16px')
@@ -45,30 +88,6 @@ describe('print documents', () => {
     expect(css).toContain('table.inv-summary td.num')
     expect(css).toContain('.inv-letterhead')
     expect(PRINT_IFRAME_SIZES.A4).toEqual({ width: '210mm', height: '297mm' })
-  })
-
-  it('uses A5 page CSS and iframe size when A5 is chosen', () => {
-    const css = printPageCss('A5')
-    expect(css).toContain('@page { size: A5; margin: 6mm; }')
-    expect(css).toContain('font-size: 10.4px')
-    expect(css).toContain('border: 0.5px solid #000')
-    expect(css).toContain('tr.empty.stretch td')
-    expect(PRINT_IFRAME_SIZES.A5).toEqual({ width: '148mm', height: '210mm' })
-  })
-
-  it('renders the same bordered invoice style on A4 and A5 (scale only)', () => {
-    const a4 = printPageCss('A4')
-    const a5 = printPageCss('A5')
-    expect(a4).toContain('border: 0.5px solid #000')
-    expect(a5).toContain('border: 0.5px solid #000')
-    expect(a4).toContain('text-decoration: underline')
-    expect(a5).toContain('text-decoration: underline')
-    expect(a4).toContain('.signs .line')
-    expect(a5).toContain('.signs .line')
-    expect(a4).toContain('th.num { text-align: center; }')
-    expect(a5).toContain('th.num { text-align: center; }')
-    const ruleNames = (css: string) => css.split('}').map(rule => rule.split('{')[0]?.trim()).filter(Boolean).sort()
-    expect(ruleNames(a4)).toEqual(ruleNames(a5))
   })
 
   it('builds a bilingual sale invoice with lines and totals', () => {
@@ -95,7 +114,7 @@ describe('print documents', () => {
     expect(html).not.toContain('Yoeun Sokhon Pharmacy')
     expect(html).toContain('INV-000001')
     expect(html).toContain('Ph Yoeun Sokhon')
-    expect(html).toContain('ឈ្មោះសហគ្រាស ឬអតិថិជន / Enterprise name/Customer')
+    expect(html).toContain('ឈ្មោះសហគ្រាស ឬអតិថិជន:<small>Enterprise name/Customer:</small>')
     expect(html).toContain('ល.រ')
     expect(html).toContain('<th class="center">No</th>')
     expect(html).toContain('បរិយាយមុខទំនិញ ឬសេវាកម្ម')
@@ -104,9 +123,9 @@ describe('print documents', () => {
     expect(html).toContain('<th class="num center">Width</th>')
     expect(html).toContain('<th class="num center">m</th>')
     expect(html).toContain('Little Bio &lt;Peach&gt;')
-    expect(html).toContain('សរុប / Total (USD)')
-    expect(html).toContain('ប្រាក់កក់ / Deposit')
-    expect(html).toContain('សមតុល្យ / Balance')
+    expect(html).toContain('សរុបបូកបញ្ចូល<small>Total (USD)</small>')
+    expect(html).toContain('ប្រាក់កក់<small>Deposit</small>')
+    expect(html).toContain('នៅខ្វះ<small>Balance</small>')
     expect(html).toContain('table class="lines"')
     expect(html).toContain('table class="inv-summary"')
     expect(html).toContain('tr class="empty stretch"')
@@ -185,7 +204,7 @@ describe('print documents', () => {
     // Outstanding: $6.30 → ៛25,830
     expect(normalize(html)).toContain('25,830៛')
     // Rate stated in the info block
-    expect(html).toContain('អត្រាប្តូរប្រាក់ / Exchange rate')
+    expect(html).toContain('អត្រាប្តូរប្រាក់:<small>Exchange rate:</small>')
     expect(normalize(html)).toContain('1 USD = 4,100 KHR')
   })
 
@@ -207,51 +226,8 @@ describe('print documents', () => {
     })
     // 12,345 riel ÷ 4,100 = $3.01 (rounded to cents)
     expect(normalize(html)).toContain('$3.01')
+    expect(normalize(html)).toContain('12,345៛')
+    expect(normalize(html)).not.toContain('50,614,500៛')
     expect(normalize(html)).toContain('1 USD = 4,100 KHR')
-  })
-
-  it('builds a bilingual delivery note from a record', () => {
-    const input = deliveryNotePrintInputFromRecord({
-      deliveryNo: 'DN-000001',
-      createdAt: '2026-09-07T15:00:00Z',
-      invoiceNo: 'INV-000001',
-      status: 'Confirmed',
-      customer: 'Walk-in customer',
-      deliveryName: 'Receiver',
-      deliveryPhone: '012',
-      deliveryAddress: 'Phnom Penh',
-      scheduledDate: '2026-09-08',
-      items: [{ product: 'Glove TG S', qtyOrdered: 3, qtyToDeliver: 2 }],
-    }, 'Demo Shop')
-    const html = buildDeliveryNoteHtml(input)
-    expect(html).toContain('ប័ណ្ណដឹកជញ្ជូន / DELIVERY NOTE')
-    expect(html).toContain('DN-000001')
-    expect(html).toContain('INV-000001')
-    expect(html).toContain('Glove TG S')
-    expect(html).toContain('អ្នកទទួល / Receiver')
-  })
-
-  it('keeps the A5 signature block on page 1 for short sales (fewer fillers than A4)', () => {
-    const input = {
-      shopName: 'Demo Shop',
-      invoiceNo: 'INV-000003',
-      dateLabel: '07/09/26 22:10',
-      customerName: 'Walk-in',
-      cashier: 'admin',
-      currency: 'USD',
-      lines: [{ name: 'Glove', quantity: 1, unitPrice: 3.15, discountPercent: 0 }],
-      deliveryPrice: 0,
-      previousDebtAmount: 0,
-      depositAmount: 0,
-      outstandingAmount: 3.15,
-    }
-    const countFillers = (html: string) => [...html.matchAll(/data-filler-rows="(\d+)"/g)]
-      .reduce((sum, match) => sum + Number(match[1]), 0)
-    const a4Fillers = countFillers(buildSaleInvoiceHtml(input, 'A4'))
-    const a5Fillers = countFillers(buildSaleInvoiceHtml(input, 'A5'))
-    // A5 printable height is ~30% smaller; its filler budget must shrink so
-    // title + meta + summary + signatures still fit on page 1.
-    expect(a5Fillers).toBeLessThan(a4Fillers)
-    expect(a5Fillers).toBeGreaterThan(0)
   })
 })

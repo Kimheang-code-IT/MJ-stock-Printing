@@ -112,10 +112,10 @@ describe('mock dashboard summary', () => {
     expect(summary.salesThisMonth).toBeGreaterThan(0)
     expect(summary.salesThisMonthAmount).toBeGreaterThan(0)
     expect(summary.salesTodayAmount).toBeGreaterThanOrEqual(0)
-    // Same rule as the backend: gross = income - COGS, net = gross - losses.
+    // Same rule as the backend: gross = income - COGS, net = gross - damage.
     expect(summary.grossProfit).not.toBeNull()
     expect(summary.netIncome).not.toBeNull()
-    expect(summary.netIncome).toBeCloseTo(summary.grossProfit! - summary.damageLoss - summary.expiryLoss, 2)
+    expect(summary.netIncome).toBeCloseTo(summary.grossProfit! - summary.damageLoss, 2)
 
     // Debts.
     const customerDebt = mockRecords('customers').reduce((sum, row) => sum + Number(row.debtBalance || 0), 0)
@@ -127,20 +127,13 @@ describe('mock dashboard summary', () => {
     expect(summary.lowStockCount).toBe(products.filter(row => Number(row.quantity) <= 10).length)
     expect(summary.outOfStockCount).toBe(products.filter(row => Number(row.quantity) <= 0).length)
 
-    // Damage/expiry loss valued at product cost price from movements.
+    // Damage loss valued at product cost price from movements.
     const productsById = new Map(products.map(row => [String(row.id), Number(row.costPrice || 0)]))
     const movementLoss = (type: string) => mockRecords('stockMovements')
       .filter(row => String(row.type) === type)
       .reduce((sum, row) => sum + Math.abs(Number(row.quantity || 0)) * (productsById.get(String(row.productId)) || 0), 0)
     expect(summary.damageLoss).toBeGreaterThan(0)
     expect(summary.damageLoss).toBeCloseTo(movementLoss('Damage'), 2)
-    expect(summary.expiryLoss).toBeGreaterThan(0)
-    expect(summary.expiryLoss).toBeCloseTo(movementLoss('Expiry'), 2)
-
-    // Operations: delivery notes not yet Delivered/Cancelled.
-    const pending = mockRecords('deliveryNotes')
-      .filter(note => !['Delivered', 'Cancelled'].includes(String(note.status || 'Draft'))).length
-    expect(summary.pendingDeliveryNotes).toBe(pending)
 
     // Month-to-date amounts only include sales inside the calendar month.
     const monthStart = new Date().toISOString().slice(0, 7)
@@ -258,23 +251,6 @@ describe('mock POS commands', () => {
     expect(Number(line.price)).toBe(Number(product.salePrice))
     expect(Number(sale.total)).toBeCloseTo(Number(product.salePrice) * 3, 2)
     expect(Number(product.quantity)).toBe(before - 3)
-  })
-
-  it('adds deliveryPrice into the sale total', async () => {
-    const commands = createMockPosRepository()
-    const product = mockRecords('products').find(row => String(row.id) === 'prd1')!
-    const salePrice = Number(product.salePrice)
-
-    const sale = await commands.completeSale({
-      items: [{ productId: String(product.id), quantity: 1 }],
-      paymentMethod: 'Cash',
-      paidAmount: salePrice + 2.5,
-      deliveryPrice: 2.5,
-    })
-    expect(Number(sale.deliveryPrice)).toBe(2.5)
-    expect(Number(sale.total)).toBeCloseTo(salePrice + 2.5, 2)
-    expect(Number(sale.paidAmount)).toBeCloseTo(salePrice + 2.5, 2)
-    expect(String(sale.status)).toBe('Paid')
   })
 
   it('returns a receipt payload derived from the stored sale', async () => {

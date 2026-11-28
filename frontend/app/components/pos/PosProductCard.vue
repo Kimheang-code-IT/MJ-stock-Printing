@@ -20,6 +20,13 @@ const outOfStock = computed(() => stock.value <= 0)
 const lowStock = computed(() => stock.value > 0 && stock.value <= 10)
 
 const money = (value: unknown) => formatMoney(value, props.currency)
+
+/** The sale price is per BASE unit — show the product's own base UOM, never
+ *  a hardcoded unit (e.g. /m² only when the base UOM actually is m²). */
+const baseUomLabel = computed(() => {
+  const row = props.product as Record<string, unknown>
+  return String(row.baseUomSymbol || row.baseUomCode || row.baseUom || '').trim() || 'unit'
+})
 </script>
 
 <template>
@@ -56,13 +63,13 @@ class="size-6 opacity-40" />
       </span>
     </div>
 
-    <div class="flex flex-1 items-end gap-2 p-2">
+    <div class="flex flex-1 flex-col gap-1.5 p-2">
       <div class="min-w-0 flex-1">
-        <p class="line-clamp-1 text-sm font-semibold leading-snug text-highlighted">
+        <p class="line-clamp-2 break-words text-sm font-semibold leading-snug text-highlighted" :title="String(product.name || '')">
           {{ product.name }}
         </p>
-        <p class="text-sm font-bold text-primary tabular-nums">
-          {{ money(product.salePrice) }}<span class="text-xs font-medium text-muted">/m²</span>
+        <p class="break-all text-sm font-bold text-primary tabular-nums">
+          {{ money(product.salePrice) }}<span class="text-xs font-medium text-muted">/{{ baseUomLabel }}</span>
         </p>
       </div>
       <UButton
@@ -71,7 +78,7 @@ class="size-6 opacity-40" />
         variant="solid"
         icon="i-lucide-plus"
         square
-        class="shrink-0"
+        class="w-full shrink-0 justify-center"
         :disabled="outOfStock || disabled"
         :aria-label="t('app.pos.addToCart')"
         @click.stop="emit('add', product)"

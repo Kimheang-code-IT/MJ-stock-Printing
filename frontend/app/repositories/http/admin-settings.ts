@@ -43,10 +43,8 @@ export function toAdminSettingsValues(input: Partial<AppConfig>): AdminSettingsG
   if (backupInput) {
     if (backupInput.enabled !== undefined) backup.enabled = backupInput.enabled
     if (backupInput.intervalHours !== undefined) backup.interval_hours = Number(backupInput.intervalHours)
-    if (backupInput.spreadsheetId !== undefined) backup.spreadsheet_id = String(backupInput.spreadsheetId).trim()
-    // Never write the masked placeholder back; only a newly entered key clears/sets it.
-    if (backupInput.serviceAccountJson !== undefined && backupInput.serviceAccountJson !== '********') {
-      backup.service_account_json = String(backupInput.serviceAccountJson).trim()
+    if (backupInput.keepVersions !== undefined) {
+      backup.keep_versions = Math.max(1, Number(backupInput.keepVersions) || 7)
     }
   }
   if (Object.keys(backup).length > 0) values.backup = backup
@@ -93,9 +91,9 @@ export function applyAdminSettingsGroups(config: AppConfig, groups: AdminSetting
         next.backup.intervalHours = hours
       }
     }
-    if (backup.spreadsheet_id !== undefined) next.backup.spreadsheetId = String(backup.spreadsheet_id)
-    if (backup.service_account_json !== undefined) {
-      next.backup.serviceAccountJson = String(backup.service_account_json)
+    if (backup.keep_versions !== undefined) {
+      const keep = Number(backup.keep_versions)
+      if (Number.isFinite(keep)) next.backup.keepVersions = Math.max(1, keep)
     }
   }
 

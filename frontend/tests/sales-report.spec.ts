@@ -81,6 +81,14 @@ async function loadSalesReport(rows: Record<string, unknown>[]) {
 }
 
 describe('sales report adapter (completed POS sale → report row)', () => {
+  it('shows settled AR totals repeated per item once and keeps a genuine zero paid amount', async () => {
+    const settled = { grand_total: '2000.00', subtotal: '2000.00', paid_amount: '2000.00', debt_amount: '0.00', payment_status: 'PAID' }
+    const [row] = await loadSalesReport([saleLine(settled), saleLine({ ...settled, sale_item_id: 'item-2' })])
+    expect(row).toMatchObject({ paidAmount: 2000, remainingAmount: 0, status: 'Paid' })
+    const [returned] = await loadSalesReport([saleLine({ ...settled, paid_amount: '0.00', returned_quantity: '1', returnable_quantity: '0' })])
+    expect(returned).toMatchObject({ paidAmount: 0, remainingAmount: 0, status: 'Returned' })
+  })
+
   it('maps a 1 × $2.00 cash sale with the real checkout values', async () => {
     const [row] = await loadSalesReport([saleLine()])
     expect(row).toBeTruthy()
@@ -187,10 +195,10 @@ describe('sales report adapter (completed POS sale → report row)', () => {
     expect(row!.paidAmount).toBe(8200)
   })
 
-  it('labels a Bank/QR tender', async () => {
+  it('labels the existing bank tender code as Bank', async () => {
     const [row] = await loadSalesReport([saleLine({ payment_method: 'BANK_QR' })])
     expect(row!.paymentMethod).toBe('BANK_QR')
-    expect(row!.paymentMethodLabel).toBe('Bank/QR')
+    expect(row!.paymentMethodLabel).toBe('Bank')
   })
 
   it('groups multiple line rows of one invoice into a single document row', async () => {

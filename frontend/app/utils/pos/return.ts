@@ -2,7 +2,10 @@ import type { AppRecord } from '~/config/admin-seed'
 import type { SaleDetail } from '~/repositories/contracts/entities'
 import {
   productImageUrl,
+  productUomOptions,
   roundMoney,
+  uomDisplayQuantity,
+  uomDisplayUnitPrice,
   type PosCartLine,
 } from '~/utils/pos/cart'
 
@@ -16,21 +19,46 @@ export function saleEditCartLines(
   productById: Map<string, AppRecord>,
 ): PosCartLine[] {
   return sale.items.map((item) => {
+    // Manual SERVICE line: no product, keep the description editable.
+    if (item.productId == null) {
+      return {
+        productId: `service-${item.id}`,
+        name: item.name,
+        imageUrl: null,
+        availableStock: 0,
+        unitPrice: roundMoney(item.unitPrice),
+        quantity: Number(item.quantity || 0),
+        saleItemId: item.id,
+        isService: true,
+      }
+    }
     const product = productById.get(item.productId) || null
-    const quantity = Number(item.quantity || 0)
+    const baseQuantity = Number(item.quantity || 0)
+    // Match the stored UOM snapshot against the product's UOM options so the
+    // edit cart shows the same unit the invoice was sold in.
+    const options = product ? productUomOptions(product as unknown as Record<string, unknown>) : []
+    const selected = options.find(uom => uom.code === String(item.uomCode || '')) || null
+    const factor = selected?.factorToBase ?? item.uomFactor
     return {
       productId: item.productId,
       name: item.name,
       imageUrl: product ? productImageUrl(product) : null,
       // The edit reverses the original line back into stock first, so at least
       // the originally sold quantity is always available to keep.
-      availableStock: Number(product?.quantity || 0) + quantity,
-      unitPrice: roundMoney(item.unitPrice),
+      availableStock: Number(product?.quantity || 0) + baseQuantity,
+      // Cart quantities/prices are in the SELECTED unit: entered = base ÷
+      // factor, per-unit price = per-base × factor (totals unchanged).
+      unitPrice: uomDisplayUnitPrice(Number(item.unitPrice || 0), factor),
       height: item.height,
       width: item.width,
       areaM2: item.areaM2,
-      quantity,
+      quantity: uomDisplayQuantity(baseQuantity, factor),
       saleItemId: item.id,
+      uomId: selected?.uomId,
+      uomCode: selected?.code ?? item.uomCode,
+      uomSymbol: selected?.symbol,
+      uomFactor: factor,
+      availableUoms: options,
     }
   })
 }
@@ -48,6 +76,20 @@ export function saleReturnCartLines(
   for (const item of sale.items) {
     const returnable = roundMoney(Math.max(0, Number(item.quantity || 0) - Number(item.returnedQuantity || 0)))
     if (returnable <= 0) continue
+    // Manual SERVICE line: no product, description carried in `name`.
+    if (item.productId == null) {
+      lines.push({
+        productId: `service-${item.id}`,
+        name: item.name,
+        imageUrl: null,
+        availableStock: returnable,
+        unitPrice: roundMoney(item.unitPrice),
+        quantity: returnable,
+        saleItemId: item.id,
+        isService: true,
+      })
+      continue
+    }
     const product = productById.get(item.productId) || null
     lines.push({
       productId: item.productId,

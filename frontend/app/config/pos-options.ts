@@ -1,5 +1,10 @@
 /** Shared Stock & POS option lists. */
-export const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Payment', 'Bank Transfer', 'Credit'] as const
+export const PAYMENT_METHODS = ['Cash', 'Bank'] as const
+/** Keep the existing API/storage vocabulary while showing two clear choices. */
+export const PAYMENT_METHOD_FILTER_OPTIONS = [
+  { label: 'Cash', value: 'CASH' },
+  { label: 'Bank', value: 'BANK_QR' },
+] as const
 
 export const STOCK_OPERATION_TYPES = ['stock_in', 'adjustment', 'damage'] as const
 

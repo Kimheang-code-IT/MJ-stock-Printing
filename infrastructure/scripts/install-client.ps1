@@ -58,6 +58,11 @@ if (-not (Test-Path (Join-Path $infra ".env"))) {
   & (Join-Path $infra "scripts\init-env.ps1")
 }
 
+# Host data folders MUST exist before `docker compose up` (the compose bind
+# mounts use create_host_path:false so accidental wrong paths fail loudly).
+New-Item -ItemType Directory -Force -Path (Join-Path $root "data\uploads") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $root "data\backups") | Out-Null
+
 $env:IMAGE_TAG = "local"
 $env:PULL_POLICY = "build"
 
@@ -78,3 +83,4 @@ Write-Host "  No data is seeded: create the first administrator on the Setup pag
 Write-Host ""
 Write-Host "Daily use: double-click 'Start MJ.bat' in the infrastructure folder."
 Write-Host "Logs: docker compose logs -f mj-stock-management-frontend mj-stock-management-api"
+

@@ -644,6 +644,9 @@ watch(() => props.field.key, () => {
         <UInputNumber
           v-else-if="field.type === 'number'"
           v-model="numberValue"
+          :min="typeof field.meta?.min === 'number' ? field.meta.min : undefined"
+          :step="typeof field.meta?.step === 'number' ? field.meta.step : undefined"
+          :format-options="typeof field.meta?.fractionDigits === 'number' ? { maximumFractionDigits: field.meta.fractionDigits } : undefined"
           :disabled="disabled || field.readOnly"
           :increment="false"
           :decrement="false"
