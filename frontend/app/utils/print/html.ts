@@ -76,8 +76,8 @@ export const PAPER_STYLES: Record<PrintPaperSize, {
     marginMm: 5,
     scalePx: 1,
     printableMm: 287,
-    rowMm: 6.5,
-    tableHeadMm: 16,
+    rowMm: 6.8,
+    tableHeadMm: 14,
     headerMm: 85,
     footerMm: 105,
     safetyMm: 5,
@@ -162,20 +162,21 @@ html, body {
 }
 .inv-logo {
   position: absolute;
+  /* Left edge flush with the letterhead zone = same left line as the table. */
   left: 0;
   top: 50%;
   transform: translateY(-50%);
   width: 20%;
   box-sizing: border-box;
-  padding: 0 ${px(8)};
+  padding: 0;
 }
 .inv-logo img {
   display: block;
-  width: 180%;
-  margin-left: -40%;
-  max-height: ${px(136.8)};
+  /* Fill the left zone, left-aligned (no negative-margin centering). */
+  width: 100%;
+  max-height: ${px(160)};
   object-fit: contain;
-  object-position: center;
+  object-position: left center;
 }
 .inv-company {
   grid-column: 2;
@@ -328,12 +329,12 @@ table.lines thead .head-en th {
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 400;
 }
-/* Invoice header cells get extra height so wrapped Khmer/English captions
-   always fit (purchase documents keep their own compact header). Two header
-   rows × 8mm ≈ 16mm = A4 tableHeadMm budget. */
+/* Invoice header cells: modest height so wrapped Khmer/English captions
+   stay readable but the header stays compact (purchase documents keep
+   their own header). Two rows × 5mm = 10mm ≤ 14mm tableHeadMm budget. */
 .invoice-page:not(.purchase-document) table.lines thead th {
-  height: 8mm;
-  padding: ${px(4)} ${px(BASE_PX.padX)};
+  height: 5mm;
+  padding: ${px(2)} ${px(BASE_PX.padX)};
   vertical-align: middle;
 }
 table.lines tbody td {

@@ -339,7 +339,7 @@ export function buildSaleInvoiceHtml(
     const area = line.areaM2 ?? lineAreaM2(line)
     return `
     <tr>
-      <td class="num">${offset + index + 1}</td>
+      <td class="num center">${offset + index + 1}</td>
       <td class="product">${escapeHtml(line.name)}</td>
       <td class="num center">${dimensionCell(line.height)}</td>
       <td class="num center">${dimensionCell(line.width)}</td>
