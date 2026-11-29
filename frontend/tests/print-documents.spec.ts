@@ -60,6 +60,40 @@ describe('print documents', () => {
     expect(html.split('class="inv-summary"').length - 1).toBe(1)
   })
 
+  it('fills page 1 first and shows the invoice header only once', () => {
+    const lines = Array.from({ length: 25 }, (_, i) => ({ name: `Item-${i}: ${'Long description '.repeat(10)}`, quantity: 1, unitPrice: 1 }))
+    const html = buildSaleInvoiceHtml({ shopName: 'MJ Test', invoiceNo: 'INV-LONG', dateLabel: '2026-11-27',
+      customerName: 'Customer', cashier: 'Seller', currency: 'USD', lines, previousDebtAmount: 0, depositAmount: 0, outstandingAmount: 25 })
+    // The letterhead + customer/seller info block render ONLY on page 1.
+    expect((html.match(/class="inv-letterhead"/g) || []).length).toBe(1)
+    expect((html.match(/class="inv-info"/g) || []).length).toBe(1)
+    // First sheet carries its full row budget (sequential fill, no balancing):
+    // 25 long lines × weight 5 → page 1 packs 6 lines (30 grid rows).
+    const sections = html.split('<section')
+    expect(sections[1]).toContain('Item-5:')
+    expect(sections[1]).not.toContain('Item-6:')
+    // No page-number labels anywhere.
+    expect(html).not.toContain('page-number')
+    // Multi-page invoices never pad sheets with blank free-space rows.
+    expect(html).not.toContain('data-filler-rows')
+  })
+
+  it('moves totals, notes and signatures to a new page when products fill the paper', () => {
+    const lines = Array.from({ length: 22 }, (_, i) => ({ name: `Product ${i}`, quantity: 1, unitPrice: 100 }))
+    const html = buildSaleInvoiceHtml({ shopName: 'MJ Test', invoiceNo: 'INV-SIG', dateLabel: '2026-11-29',
+      customerName: 'Customer', cashier: 'Seller', currency: 'USD', lines, previousDebtAmount: 0, depositAmount: 0, outstandingAmount: 2200 })
+    const sections = html.split('<section')
+    // Two sheets: page 1 = products only; page 2 = totals + notes + signatures.
+    expect((html.match(/class="invoice-page/g) || []).length).toBe(2)
+    expect(sections[1]).not.toContain('class="inv-summary"')
+    expect(sections[1]).not.toContain('Customer&#39;s Signature')
+    expect(sections[2]).toContain('class="inv-summary"')
+    expect(sections[2]).toContain('Customer&#39;s Signature')
+    expect(sections[2]).toContain("Seller&#39;s Signature")
+    // The signature sheet stretches its remaining rows down to the footer.
+    expect(sections[2]).toMatch(/data-filler-rows="[1-9]/)
+  })
+
   it('uses A4 page CSS and iframe size by default and when A4 is chosen', () => {
     const css = printPageCss('A4')
     expect(css).toContain('@page { size: A4 portrait; margin: 5mm; }')

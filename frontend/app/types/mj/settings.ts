@@ -34,6 +34,15 @@ export interface AppFooterInfo {
   termsUrl?: string
 }
 
+export interface AppPrintStyle {
+  /** % of the tuned default logo size on printed invoices (100 = default). */
+  logoScale?: number
+  /** Product/filler table row height on paper (mm). */
+  rowHeightMm?: number
+  /** Table header row height on paper (mm). */
+  headerRowMm?: number
+}
+
 export interface AppInfo {
   applicationName: string
   shortName: string
@@ -44,6 +53,8 @@ export interface AppInfo {
   website?: string
   address?: string
   branding: AppBranding
+  /** Flexible invoice print style (Administration → invoice settings). */
+  printStyle?: AppPrintStyle
   footer: AppFooterInfo
   updatedAt: string
 }

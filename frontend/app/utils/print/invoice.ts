@@ -1,6 +1,6 @@
 import { formatMoney, formatNumber, formatDate, formatDateTime } from '~/utils/format/format-service'
 import { cartTotal, lineAreaM2, lineNet, roundMoney, uomDisplayQuantity, uomDisplayUnitPrice, type PosCartLine } from '~/utils/pos/cart'
-import { escapeHtml, PAPER_STYLES, printHtmlDocument, type PrintPaperSize } from '~/utils/print/html'
+import { effectivePaperStyle, escapeHtml, printHtmlDocument, printPageCss, type PrintPaperSize, type PrintStyleOverride } from '~/utils/print/html'
 import { buildLetterheadHtml } from '~/utils/print/letterhead'
 import { buildDocumentNotesHtml, DOCUMENT_NOTES } from '~/utils/print/brand'
 import type { SaleReceipt } from '~/repositories/contracts/entities'
@@ -48,6 +48,8 @@ export type SaleInvoicePrintInput = {
   amountInWords?: string
   /** Legacy payload retained for compatibility; approved fixed terms take precedence. */
   notes?: string[]
+  /** Flexible print style from Administration → invoice settings. */
+  style?: PrintStyleOverride
 }
 
 /**
@@ -133,27 +135,53 @@ export type InvoiceLayout = {
 /**
  * Decide the invoice layout for a paper size.
  *
- * The final-page budget is the printable height minus the header (title + meta),
- * the table header and the totals/signatures block, plus a small safety
- * margin. When the products fit that budget, the leftover space is filled with
- * blank grid area so the table reaches the footer — but never so much that the
- * footer is pushed to another sheet. Larger invoices are explicitly divided
- * into physical sheets; continuation sheets use the space otherwise reserved
- * for totals and signatures.
+ * `productWeights` is one grid-row weight per product line (wrapped names
+ * count extra rows). Pages are FILLED SEQUENTIALLY to the paper: page 1 is
+ * packed to its full capacity before anything moves to page 2, and so on —
+ * no balancing across sheets.
+ *
+ * Page roles on a multi-page invoice:
+ * - page 1: letterhead + customer/seller info + table header, NO totals
+ *   (its capacity is the printable height minus those blocks);
+ * - middle pages: table header only — the letterhead/info header is NOT
+ *   repeated, so the sheet holds more rows;
+ * - last page: table header + totals/signatures.
+ *
+ * When the products fit the single-page budget, the leftover space is filled
+ * with blank grid rows so the table reaches the totals block.
  */
 export function planInvoiceLayout(
-  productRows: number,
+  productWeights: number[],
   paperSize: PrintPaperSize = 'A4',
+  styleOverride?: PrintStyleOverride,
 ): InvoiceLayout {
-  const style = PAPER_STYLES[paperSize]
-  const rows = Math.max(0, Math.floor(productRows))
-  const reservedMm = style.headerMm + style.tableHeadMm + style.footerMm + style.safetyMm
-  const bodyMm = Math.max(0, style.printableMm - reservedMm)
-  const firstPageCapacity = Math.max(1, Math.floor(bodyMm / style.rowMm))
-  const continuationPageCapacity = Math.max(
+  const style = effectivePaperStyle(paperSize, styleOverride)
+  const weights = productWeights.map(weight => Math.max(1, Math.ceil(Number(weight) || 1)))
+  const rows = weights.length
+  const weightSum = weights.reduce((sum, weight) => sum + weight, 0)
+  // Single page: letterhead + table header + totals/footer all present.
+  const firstPageCapacity = Math.max(
     1,
     Math.floor(
-      (style.printableMm - style.headerMm - style.tableHeadMm - style.safetyMm)
+      (style.printableMm - style.headerMm - style.tableHeadMm - style.footerMm - style.safetyMm)
+      / style.rowMm,
+    ),
+  )
+  // Overflow page 1: letterhead + table header, no totals block yet.
+  const overflowFirstPageCapacity = Math.max(
+    1,
+    Math.floor((style.printableMm - style.headerMm - style.tableHeadMm - style.safetyMm) / style.rowMm),
+  )
+  // Middle pages: table header only — no letterhead, no totals.
+  const continuationPageCapacity = Math.max(
+    1,
+    Math.floor((style.printableMm - style.tableHeadMm - style.safetyMm) / style.rowMm),
+  )
+  // Last page: table header + totals/signatures, no letterhead.
+  const lastPageCapacity = Math.max(
+    1,
+    Math.floor(
+      (style.printableMm - style.tableHeadMm - style.footerMm - style.safetyMm)
       / style.rowMm,
     ),
   )
@@ -163,38 +191,37 @@ export function planInvoiceLayout(
       paperSize,
       productRows: rows,
       firstPageCapacity,
-      fillerRows: firstPageCapacity - rows,
+      fillerRows: firstPageCapacity - weightSum,
       continuationPageCapacity,
       pageRows: [rows],
-      pageFillerRows: [firstPageCapacity - rows],
+      pageFillerRows: [firstPageCapacity - weightSum],
       pages: 1,
       multipage: false,
     }
   }
 
-  // Every physical sheet repeats the title/meta/table header. Only the final
-  // one reserves space for totals and signatures. Find the smallest sheet
-  // count that can hold every item without truncation (three sheets is a
-  // normal supported outcome, not a hard limit).
-  const pages = 1 + Math.ceil((rows - firstPageCapacity) / continuationPageCapacity)
+  // Multi-page: fill each sheet to the paper before starting the next one,
+  // and do NOT pad with blank/free-space rows — the table simply ends after
+  // the last product line on each sheet.
   const pageRows: number[] = []
-  let remaining = rows
-  for (let index = 0; index < pages; index += 1) {
-    const remainingPages = pages - index
-    const capacity = index === pages - 1 ? firstPageCapacity : continuationPageCapacity
-    const capacityAfter = remainingPages <= 1
-      ? 0
-      : ((remainingPages - 2) * continuationPageCapacity) + firstPageCapacity
-    const balanced = Math.ceil(remaining / remainingPages)
-    const requiredNow = Math.max(1, remaining - capacityAfter)
-    const take = Math.min(capacity, Math.max(balanced, requiredNow))
-    pageRows.push(take)
-    remaining -= take
+  const pageFillerRows: number[] = []
+  let cursor = 0
+  // Page 1 (letterhead, no totals). When page 1 alone holds every product,
+  // a final sheet still follows for totals/notes/signatures — the products
+  // already filled the paper, so the signature block gets its own page.
+  const first = takeWeightedPage(weights, 0, overflowFirstPageCapacity)
+  pageRows.push(first.count)
+  pageFillerRows.push(0)
+  cursor += first.count
+  while (cursor < weights.length || pageRows.length === 1) {
+    const remainingWeight = weights.slice(cursor).reduce((sum, weight) => sum + weight, 0)
+    const page = remainingWeight <= lastPageCapacity
+      ? takeWeightedPage(weights, cursor, lastPageCapacity)
+      : takeWeightedPage(weights, cursor, continuationPageCapacity)
+    pageRows.push(page.count)
+    pageFillerRows.push(page.count === 0 ? page.capacity : 0)
+    cursor += page.count
   }
-  const pageFillerRows = pageRows.map((count, index) => {
-    const capacity = index === pages - 1 ? firstPageCapacity : continuationPageCapacity
-    return Math.max(0, capacity - count)
-  })
   return {
     paperSize,
     productRows: rows,
@@ -203,9 +230,23 @@ export function planInvoiceLayout(
     continuationPageCapacity,
     pageRows,
     pageFillerRows,
-    pages,
+    pages: pageRows.length,
     multipage: true,
   }
+}
+
+/** Greedy fill: pack whole lines into one sheet until the row budget is used
+ *  (a line that alone exceeds the budget is still placed, never dropped). */
+function takeWeightedPage(weights: number[], cursor: number, capacity: number): { count: number, used: number, capacity: number } {
+  let used = 0
+  let count = 0
+  while (cursor + count < weights.length) {
+    const weight = weights[cursor + count]!
+    if (used > 0 && used + weight > capacity) break
+    used += weight
+    count += 1
+  }
+  return { count, used, capacity }
 }
 
 /**
@@ -272,33 +313,9 @@ export function buildSaleInvoiceHtml(
   // Wrapped descriptions consume more physical space than a short item row.
   // Names are limited to 200 characters by the API; reserve one grid unit for
   // each wrapped line so totals/signatures cannot be clipped by long names.
+  // Pages are filled sequentially: page 1 is packed to the paper first.
   const weights = lines.map(line => Math.max(1, Math.ceil(String(line.name).length / 38)))
-  const layout = planInvoiceLayout(weights.reduce((sum, weight) => sum + weight, 0), paperSize)
-  if (weights.some(weight => weight > 1)) {
-    const pageRows: number[] = []
-    const fillers: number[] = []
-    let remaining = weights.reduce((sum, weight) => sum + weight, 0)
-    let cursor = 0
-    while (remaining > layout.firstPageCapacity) {
-      const budget = Math.min(layout.continuationPageCapacity, Math.ceil(remaining / 2))
-      let used = 0
-      let count = 0
-      while (cursor < weights.length && used + weights[cursor]! <= budget) {
-        used += weights[cursor++]!
-        count += 1
-      }
-      if (!count) { used = weights[cursor++]!; count = 1 }
-      pageRows.push(count)
-      fillers.push(Math.max(0, layout.continuationPageCapacity - used))
-      remaining -= used
-    }
-    pageRows.push(weights.length - cursor)
-    fillers.push(Math.max(0, layout.firstPageCapacity - remaining))
-    layout.pageRows = pageRows
-    layout.pageFillerRows = fillers
-    layout.pages = pageRows.length
-    layout.multipage = layout.pages > 1
-  }
+  const layout = planInvoiceLayout(weights, paperSize, input.style)
 
   const businessName = String(input.businessName || input.shopName || '').trim()
   // MJ Printing's supplied logo is the invoice default. App Info can still
@@ -368,9 +385,6 @@ export function buildSaleInvoiceHtml(
     const pageOffset = offset
     offset += rowCount
     const isLast = pageIndex === layout.pages - 1
-    const pageLabel = layout.pages > 1
-      ? `<p class="page-number">Page ${pageIndex + 1} / ${layout.pages}</p>`
-      : ''
     const noteHtml = buildDocumentNotesHtml()
     const footer = !isLast ? '' : `
   <div class="doc-footer">
@@ -399,9 +413,8 @@ export function buildSaleInvoiceHtml(
   </div>`
     return `
 <section class="invoice-page${isLast ? ' last' : ''}">
-  ${pageLabel}
-  ${letterhead}
-  ${infoBlock}
+  ${pageIndex === 0 ? letterhead : ''}
+  ${pageIndex === 0 ? infoBlock : ''}
   <table class="lines">
     ${colgroup}
     <thead>
@@ -426,7 +439,7 @@ export function buildSaleInvoiceHtml(
         <th class="num">Amount</th>
       </tr>
     </thead>
-    <tbody>${lineRows(pageLines, pageOffset)}${emptyInvoiceRows(layout.pageFillerRows[pageIndex] || 0, PAPER_STYLES[paperSize].rowMm)}</tbody>
+    <tbody>${lineRows(pageLines, pageOffset)}${emptyInvoiceRows(layout.pageFillerRows[pageIndex] || 0, effectivePaperStyle(paperSize, input.style).rowMm)}</tbody>
   </table>
   ${footer}
 </section>`
@@ -444,7 +457,9 @@ export function printSaleInvoice(
   const printInput: SaleInvoicePrintInput = currencyChoice
     ? { ...input, displayCurrency: currencyChoice.currency, exchangeRate: currencyChoice.exchangeRate }
     : input
-  return printHtmlDocument(buildSaleInvoiceHtml(printInput, paperSize), printInput.invoiceNo || 'Invoice', { paperSize })
+  // Settings-driven style → the exact same CSS in print and on-screen preview.
+  const css = printPageCss(paperSize, printInput.style)
+  return printHtmlDocument(buildSaleInvoiceHtml(printInput, paperSize), printInput.invoiceNo || 'Invoice', { paperSize, css })
 }
 
 /**

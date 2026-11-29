@@ -9,6 +9,7 @@ import { usePosChrome } from '~/composables/layout/usePosChrome'
 import { usePageSeo } from '~/composables/usePageSeo'
 import { usePosCommands, useSettingsRepositories } from '~/repositories/index'
 import type { PosCartLine } from '~/utils/pos/cart'
+import type { PrintStyleOverride } from '~/utils/print/html'
 import {
   cartSubtotal,
   createServiceLine,
@@ -61,6 +62,8 @@ const shopAddress = ref('')
 const shopDescription = ref('')
 const shopPhone = ref('')
 const shopLogoUrl = ref('/logo.png')
+/** Flexible invoice print style (Administration → invoice settings). */
+const invoiceStyle = ref<PrintStyleOverride | undefined>(undefined)
 const step = ref<PosStep>('cart')
 const search = ref('')
 const categoryId = ref('')
@@ -193,6 +196,8 @@ onMounted(async () => {
     shopDescription.value = String(info.description || '').trim()
     shopPhone.value = String(info.supportPhone || '').trim()
     shopLogoUrl.value = String(info.branding?.mainLogoUrl || '').trim() || '/logo.png'
+    // Flexible invoice print style (logo scale, row heights) from Settings.
+    invoiceStyle.value = info.printStyle || undefined
   }
   catch {
     // Keep default shop name when settings are unavailable.
@@ -964,6 +969,7 @@ async function completeSale() {
       businessPhone: shopPhone.value || undefined,
       customerAddress: customerLocation.value || undefined,
       customerPhone: customerPhone.value || undefined,
+      style: invoiceStyle.value,
     }
     toast.add({
       title: `${t('app.pos.saleCompleted')} · ${lastSaleNo.value}`,

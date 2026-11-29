@@ -39,6 +39,8 @@ export function useSaleInvoicePrint() {
       input.businessDescription = String(info.description || '').trim() || undefined
       input.businessAddress = String(info.address || '').trim() || undefined
       input.businessPhone = String(info.supportPhone || '').trim() || undefined
+      // Flexible invoice style (logo scale, row heights) from Settings.
+      if (info.printStyle) input.style = info.printStyle
     }
     return input
   }

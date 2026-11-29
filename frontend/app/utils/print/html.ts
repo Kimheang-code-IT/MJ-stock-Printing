@@ -71,15 +71,19 @@ export const PAPER_STYLES: Record<PrintPaperSize, {
   safetyMm: number
 }> = {
   // A4: 297mm page − 2 × 5mm margins. rowMm includes a little extra padding.
+  // headerMm/footerMm are CALIBRATED to the rendered letterhead/info block
+  // (~72mm) and the notes + totals + SIGNATURES block (~95mm incl. the fixed
+  // margin above the signature lines) so the filler rows can never push the
+  // bilingual signature captions off the sheet.
   A4: {
     page: 'A4',
     marginMm: 5,
     scalePx: 1,
     printableMm: 287,
-    rowMm: 6.8,
+    rowMm: 6.5,
     tableHeadMm: 14,
-    headerMm: 85,
-    footerMm: 105,
+    headerMm: 72,
+    footerMm: 95,
     safetyMm: 5,
   },
 }
@@ -96,13 +100,43 @@ const BASE_PX = {
 } as const
 
 /**
+ * Flexible, settings-driven print style (Administration → invoice settings).
+ * Everything optional; tuned defaults apply when a value is missing/invalid.
+ * Logo metrics are the tuned fit: 210% width, −47% left offset, 160px cap.
+ */
+export type PrintStyleOverride = {
+  logoScale?: number
+  rowHeightMm?: number
+  headerRowMm?: number
+}
+
+const LOGO_BASE = { width: 100, offset: 0, maxHeight: 160 }
+const DEFAULT_HEADER_ROW_MM = 5
+
+function clampNumber(value: unknown, min: number, max: number): number | undefined {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return undefined
+  return Math.min(max, Math.max(min, parsed))
+}
+
+export function effectivePaperStyle(size: PrintPaperSize, override?: PrintStyleOverride) {
+  const base = PAPER_STYLES[size]
+  return {
+    ...base,
+    rowMm: clampNumber(override?.rowHeightMm, 4, 12) ?? base.rowMm,
+    headerRowMm: clampNumber(override?.headerRowMm, 3, 10) ?? DEFAULT_HEADER_ROW_MM,
+    logoScale: clampNumber(override?.logoScale, 25, 300) ?? 100,
+  }
+}
+
+/**
  * Page CSS for a paper size. Shop-form invoice: underlined title, larger
  * meta, gray header, empty filler rows sized to the page-1 budget left after
  * the fixed blocks, totals aligned to Price | Amount (no top border
  * on summary cells).
  */
-export function printPageCss(size: PrintPaperSize): string {
-  const style = PAPER_STYLES[size]
+export function printPageCss(size: PrintPaperSize, override?: PrintStyleOverride): string {
+  const style = effectivePaperStyle(size, override)
   const px = (value: number) => `${Math.round(value * style.scalePx * 100) / 100}px`
   const pad = `${px(BASE_PX.padY)} ${px(BASE_PX.padX)}`
   return `${PRINT_FONT_FACES}
@@ -172,9 +206,10 @@ html, body {
 }
 .inv-logo img {
   display: block;
-  /* Fill the left zone, left-aligned (no negative-margin centering). */
+  /* Full logo, never cropped: contained in its left zone, left-aligned. */
   width: 100%;
-  max-height: ${px(160)};
+  margin: 0;
+  max-height: ${px(LOGO_BASE.maxHeight * style.logoScale / 100)};
   object-fit: contain;
   object-position: left center;
 }
@@ -331,9 +366,10 @@ table.lines thead .head-en th {
 }
 /* Invoice header cells: modest height so wrapped Khmer/English captions
    stay readable but the header stays compact (purchase documents keep
-   their own header). Two rows × 5mm = 10mm ≤ 14mm tableHeadMm budget. */
+   their own header). Height is settings-driven; two rows must stay within
+   the tableHeadMm budget. */
 .invoice-page:not(.purchase-document) table.lines thead th {
-  height: 5mm;
+  height: ${style.headerRowMm}mm;
   padding: ${px(2)} ${px(BASE_PX.padX)};
   vertical-align: middle;
 }

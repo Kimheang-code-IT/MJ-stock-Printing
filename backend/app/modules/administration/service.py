@@ -56,6 +56,11 @@ SETTING_GROUPS: dict[str, dict[str, object]] = {
         "paper_size": "A4",
         "auto_print": False,
         "show_exchange_rate": False,
+        # Flexible print style (no code change needed to retune the paper):
+        # logo_scale = % of the tuned default logo size; row heights in mm.
+        "logo_scale": 100,
+        "row_height_mm": 6.5,
+        "header_row_mm": 5,
     },
     "system": {
         "language": "en",

@@ -32,6 +32,13 @@ def _int(value: Any, default: int) -> int:
         return default
 
 
+def _num(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _str(value: Any, default: str = "") -> str:
     return value if isinstance(value, str) else default
 
@@ -46,6 +53,13 @@ def build_app_info(groups: dict[str, dict[str, object]]) -> dict:
     branding: dict[str, Any] = {"primaryColor": "#057351", "secondaryColor": "#1f2937"}
     if logo:
         branding["mainLogoUrl"] = logo
+    # Flexible invoice print style (Administration → invoice settings group).
+    invoice = groups.get("invoice", {})
+    print_style = {
+        "logoScale": _int(invoice.get("logo_scale"), 100),
+        "rowHeightMm": _num(invoice.get("row_height_mm"), 6.5),
+        "headerRowMm": _num(invoice.get("header_row_mm"), 5),
+    }
     return {
         "applicationName": name,
         "shortName": name,
@@ -56,6 +70,7 @@ def build_app_info(groups: dict[str, dict[str, object]]) -> dict:
         "website": "",
         "address": _str(shop.get("address")),
         "branding": branding,
+        "printStyle": print_style,
         "footer": {"copyrightText": f"\u00a9 {name}. All rights reserved."},
         "updatedAt": _now(),
     }
