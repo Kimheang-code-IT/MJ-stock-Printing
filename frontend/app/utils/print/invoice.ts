@@ -366,7 +366,7 @@ export function buildSaleInvoiceHtml(
       <td class="num center">${totalArea == null ? '' : dimensionCell(totalArea)}</td>
       <td class="num center">${escapeHtml(formatNumber(pieces, { maximumFractionDigits: 4 }))}${line.uomCode ? ` ${escapeHtml(line.uomCode)}` : ''}</td>
       <td class="num center">${money(line.unitPrice)}</td>
-      <td class="num">${money(input.lines[offset + index]?.lineTotal ?? lineNet(line))}</td>
+      <td class="num center">${money(input.lines[offset + index]?.lineTotal ?? lineNet(line))}</td>
     </tr>`
   }).join('')
 

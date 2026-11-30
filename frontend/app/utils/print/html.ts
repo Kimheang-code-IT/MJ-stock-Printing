@@ -433,6 +433,9 @@ table.inv-summary td {
 }
 table.inv-summary td.label { text-align: right; font-weight: 400; border: 0; width: 50%; }
 table.inv-summary td.num { text-align: right; white-space: nowrap; width: 50%; }
+/* Invoice totals block: every label and amount sits centered (user request). */
+.invoice-page table.inv-summary td.label { text-align: center; }
+.invoice-page table.inv-summary td.num { text-align: center; }
 table.inv-summary tr.grand td.label {
   font-weight: 700;
 }
