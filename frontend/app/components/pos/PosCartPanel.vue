@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatMoney } from '~/composables/module/useModule'
 import type { PosCartLine } from '~/utils/pos/cart'
-import { cartSubtotal, lineAreaM2, lineBaseQuantity, lineBilledQuantity, lineNet } from '~/utils/pos/cart'
+import { cartSubtotal, lineAreaM2, lineBaseQuantity, lineBilledQuantity, lineNet, linePieceCount } from '~/utils/pos/cart'
 
 const props = withDefaults(defineProps<{
   cart: PosCartLine[]
@@ -283,7 +283,9 @@ function onNoteInput(line: PosCartLine, value: unknown) {
             <span class="text-sm font-medium tabular-nums">1</span>
           </template>
           <template v-else-if="lineArea(line) != null && line.pieces == null">
-            <span class="text-sm font-medium tabular-nums">{{ line.quantity }}</span>
+            <!-- Stored area line: QTY shows pieces (billed m² ÷ per-piece
+                 area); the billed m² total stays in the m² column. -->
+            <span class="text-sm font-medium tabular-nums">{{ linePieceCount(line) }}</span>
           </template>
           <template v-else>
             <!-- Typeable quantity field (same [1, stock] clamp as before;

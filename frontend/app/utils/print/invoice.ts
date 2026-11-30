@@ -1,5 +1,5 @@
 import { formatMoney, formatNumber, formatDate, formatDateTime } from '~/utils/format/format-service'
-import { cartTotal, lineAreaM2, lineNet, roundMoney, uomDisplayQuantity, uomDisplayUnitPrice, type PosCartLine } from '~/utils/pos/cart'
+import { cartTotal, lineNet, linePieceCount, lineTotalAreaM2, roundMoney, uomDisplayQuantity, uomDisplayUnitPrice, type PosCartLine } from '~/utils/pos/cart'
 import { effectivePaperStyle, escapeHtml, printHtmlDocument, printPageCss, type PrintPaperSize, type PrintStyleOverride } from '~/utils/print/html'
 import { buildLetterheadHtml } from '~/utils/print/letterhead'
 import { buildDocumentNotesHtml, DOCUMENT_NOTES } from '~/utils/print/brand'
@@ -10,7 +10,7 @@ export const INVOICE_NOTES = DOCUMENT_NOTES
 
 export type SaleInvoicePrintLine = Pick<
   PosCartLine,
-  'name' | 'quantity' | 'unitPrice' | 'height' | 'width' | 'areaM2' | 'uomCode'
+  'name' | 'quantity' | 'unitPrice' | 'height' | 'width' | 'areaM2' | 'pieces' | 'uomCode'
 > & { lineTotal?: number }
 
 export type SaleInvoicePrintInput = {
@@ -353,15 +353,18 @@ export function buildSaleInvoiceHtml(
   </div>`
 
   const lineRows = (pageLines: PosCartLine[], offset: number) => pageLines.map((line, index) => {
-    const area = line.areaM2 ?? lineAreaM2(line)
+    // m² column = height × width × Qty (total billed area); Qty shows the
+    // piece count. Plain count lines leave m² blank and print the quantity.
+    const totalArea = lineTotalAreaM2(line)
+    const pieces = linePieceCount(line)
     return `
     <tr>
       <td class="num center">${offset + index + 1}</td>
       <td class="product">${escapeHtml(line.name)}</td>
       <td class="num center">${dimensionCell(line.height)}</td>
       <td class="num center">${dimensionCell(line.width)}</td>
-      <td class="num center">${area == null ? '' : dimensionCell(area)}</td>
-      <td class="num center">${escapeHtml(line.quantity)}${line.uomCode ? ` ${escapeHtml(line.uomCode)}` : ''}</td>
+      <td class="num center">${totalArea == null ? '' : dimensionCell(totalArea)}</td>
+      <td class="num center">${escapeHtml(formatNumber(pieces, { maximumFractionDigits: 4 }))}${line.uomCode ? ` ${escapeHtml(line.uomCode)}` : ''}</td>
       <td class="num center">${money(line.unitPrice)}</td>
       <td class="num">${money(input.lines[offset + index]?.lineTotal ?? lineNet(line))}</td>
     </tr>`
@@ -422,7 +425,7 @@ export function buildSaleInvoiceHtml(
         <th class="center">ល.រ</th>
         <th>បរិយាយមុខទំនិញ ឬសេវាកម្ម</th>
         <th class="num center">កម្ពស់</th>
-        <th class="num center">ទទឹង</th>
+        <th class="num center">បណ្តាយ</th>
         <th class="num center">ម៉ែត្រ</th>
         <th class="num center">ចំនួន</th>
         <th class="num center">តម្លៃ</th>
@@ -433,7 +436,7 @@ export function buildSaleInvoiceHtml(
         <th>Description of Goods or Services</th>
         <th class="num center">Height</th>
         <th class="num center">Width</th>
-        <th class="num center">m</th>
+        <th class="num center">m²</th>
         <th class="num center">Qty</th>
         <th class="num center">U.Price</th>
         <th class="num">Amount</th>

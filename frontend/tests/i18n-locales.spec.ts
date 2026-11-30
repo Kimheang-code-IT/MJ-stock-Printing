@@ -121,7 +121,7 @@ describe('invoice bilingual labels (A4, one shared template)', () => {
     expect(html).toContain('<th>Description of Goods or Services</th>')
     expect(html).toContain('<th class="num center">Height</th>')
     expect(html).toContain('<th class="num center">Width</th>')
-    expect(html).toContain('<th class="num center">m</th>')
+    expect(html).toContain('<th class="num center">m²</th>')
     expect(html).toContain('<th class="num center">Qty</th>')
     expect(html).toContain('<th class="num center">U.Price</th>')
     expect(html).toContain('<th class="num">Amount</th>')

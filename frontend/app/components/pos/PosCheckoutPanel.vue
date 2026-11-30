@@ -4,7 +4,7 @@ import type { PaginationState } from '@tanstack/vue-table'
 import { formatMoney } from '~/composables/module/useModule'
 import { PAYMENT_METHODS } from '~/config/pos-options'
 import type { PosCartLine } from '~/utils/pos/cart'
-import { cartSubtotal, lineNet, roundMoney } from '~/utils/pos/cart'
+import { cartSubtotal, lineNet, lineTotalAreaM2, roundMoney } from '~/utils/pos/cart'
 import {
   checkoutDue,
   checkoutSaleNet,
@@ -144,7 +144,8 @@ const columns = computed<TableColumn<CheckoutLineRow>[]>(() => [
     header: t('app.pos.areaM2'),
     enableSorting: false,
     meta: { class: { td: 'text-end tabular-nums whitespace-nowrap text-muted', th: 'text-end' } },
-    cell: ({ row }) => dimensionText(row.original.areaM2),
+    // Total billed m² = height × width × Qty (same as the printed invoice).
+    cell: ({ row }) => dimensionText(lineTotalAreaM2(row.original as unknown as PosCartLine) ?? undefined),
   },
   {
     accessorKey: 'quantity',

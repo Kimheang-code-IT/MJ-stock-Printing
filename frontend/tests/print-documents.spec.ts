@@ -155,7 +155,7 @@ describe('print documents', () => {
     expect(html).toContain('<th>Description of Goods or Services</th>')
     expect(html).toContain('<th class="num center">Height</th>')
     expect(html).toContain('<th class="num center">Width</th>')
-    expect(html).toContain('<th class="num center">m</th>')
+    expect(html).toContain('<th class="num center">m²</th>')
     expect(html).toContain('Little Bio &lt;Peach&gt;')
     expect(html).toContain('សរុបបូកបញ្ចូល<small>Total (USD)</small>')
     expect(html).toContain('ប្រាក់កក់<small>Deposit</small>')
@@ -191,10 +191,11 @@ describe('print documents', () => {
       outstandingAmount: 24,
     })
     expect(html).toContain('Glass panel')
-    // Height 2, Width 3, m² 6 and the billed quantity 6 all render.
+    // Height 2, Width 3 → m² column = height × width × Qty = 6 and the
+    // Qty column shows the piece count (1).
     expect((html.match(/>2</g) || []).length).toBeGreaterThan(0)
     expect((html.match(/>3</g) || []).length).toBeGreaterThan(0)
-    expect((html.match(/>6</g) || []).length).toBeGreaterThanOrEqual(2)
+    expect((html.match(/>6</g) || []).length).toBeGreaterThanOrEqual(1)
     expect(html).toContain('$24.00')
   })
 

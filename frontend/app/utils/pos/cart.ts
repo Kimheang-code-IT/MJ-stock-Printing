@@ -99,6 +99,37 @@ export function lineAreaM2(line: Pick<PosCartLine, 'height' | 'width'>): number 
   return null
 }
 
+/**
+ * Per-piece area of a line in m²: the stored snapshot when present, else
+ * height × width. Null for a plain count line.
+ */
+export function linePerPieceAreaM2(line: Pick<PosCartLine, 'height' | 'width' | 'areaM2'>): number | null {
+  const stored = Number(line.areaM2 || 0)
+  if (stored > 0) return stored
+  return lineAreaM2(line)
+}
+
+/**
+ * Piece count (QTY) of a line: the manual piece count when present; stored
+ * lines (return/edit/reprint) divide the saved billed m² by the per-piece
+ * area so the display shows pieces again. Plain count lines use the quantity.
+ */
+export function linePieceCount(line: PosCartLine): number {
+  const area = linePerPieceAreaM2(line)
+  if (area == null || !(area > 0)) return Number(line.quantity || 0)
+  if (line.pieces != null) return Number(line.pieces || 0)
+  return roundQty(Number(line.quantity || 0) / area)
+}
+
+/**
+ * Total billed m² of a line = height × width × pieces (QTY), or null for a
+ * plain count line. Stored lines keep the saved billed total unchanged.
+ */
+export function lineTotalAreaM2(line: PosCartLine): number | null {
+  if (linePerPieceAreaM2(line) == null) return null
+  return lineBilledQuantity(line)
+}
+
 /** Dimension edits must never overwrite the user's Qty, even mid-entry. */
 export function setLineDimensions(line: PosCartLine, height?: number, width?: number): void {
   const previousArea = line.areaM2 ?? lineAreaM2(line)
@@ -124,7 +155,7 @@ export function lineBaseQuantity(line: Pick<PosCartLine, 'quantity' | 'uomFactor
  * total in `quantity`; plain count lines bill their quantity unchanged.
  */
 export function lineBilledQuantity(line: PosCartLine): number {
-  const area = lineAreaM2(line)
+  const area = linePerPieceAreaM2(line)
   if (area == null || line.pieces == null) return Number(line.quantity || 0)
   return multiplyDecimalSafe(area, Number(line.pieces || 0), 4)
 }
